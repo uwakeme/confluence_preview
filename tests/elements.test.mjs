@@ -8,8 +8,8 @@ const html = (src, opts) => parseConfluence(src, opts).html;
 
 test("headings get ids and the cf-heading class", () => {
   const out = html(`<h1>Title</h1><h3>Sub</h3>`);
-  assert.match(out, /<h1 id="h-title-1" class="cf-heading">Title<\/h1>/);
-  assert.match(out, /<h3 id="h-sub-1" class="cf-heading">Sub<\/h3>/);
+  assert.match(out, /<h1 id="cf-h-title-1" class="cf-heading">Title<\/h1>/);
+  assert.match(out, /<h3 id="cf-h-sub-1" class="cf-heading">Sub<\/h3>/);
 });
 
 test("inline formatting elements render", () => {
@@ -57,7 +57,7 @@ test("table: wrapper, colspan/rowspan, th scope", () => {
     `<table><tbody><tr><th scope="col" colspan="2">H</th></tr>` +
     `<tr><td rowspan="2">a</td><td>b</td></tr></tbody></table>`,
   );
-  assert.match(out, /<div class="cf-table-wrapper"><table class="cf-table">/);
+  assert.match(out, /<div class="cf-table-wrapper" tabindex="0" role="region" aria-label="Scrollable table"><table class="cf-table">/);
   assert.match(out, /<th colspan="2" scope="col">H<\/th>/);
   assert.match(out, /<td rowspan="2">a<\/td>/);
 });
@@ -245,4 +245,48 @@ test("unknown standard elements degrade to their children", () => {
 test("comments are dropped", () => {
   const out = html(`<p>a</p><!-- secret --><p>b</p>`);
   assert.ok(!out.includes("secret"));
+});
+
+test("standalone ri:page renders offline or as a real page link", () => {
+  const src = `<p>See <ri:page ri:content-title="Setup Guide" ri:space-key="DEV"/> now.</p>`;
+  const offline = html(src);
+  assert.ok(offline.includes("cf-page-placeholder"));
+  assert.ok(offline.includes("Setup Guide"));
+  assert.ok(offline.includes(" now."));
+  const online = html(src, { baseUrl: "https://c.example.com" });
+  assert.ok(online.includes('href="https://c.example.com/display/DEV/Setup%20Guide"'));
+});
+
+test("standalone ri:user and ri:attachment have safe offline renderings", () => {
+  const out = html(`<p><ri:user ri:username="alice"/> <ri:attachment ri:filename="report.pdf"/></p>`);
+  assert.ok(out.includes('title="alice">@user'));
+  assert.ok(out.includes("📎 report.pdf"));
+  assert.ok(out.includes("not resolvable offline"));
+});
+
+test("image export resolver takes priority and attachment links do not use it", () => {
+  const seen = [];
+  const opts = {
+    resolveLocalImage: (f) => { seen.push(`image:${f}`); return "data:image/png;base64,AAAA"; },
+    resolveLocalFile: (f) => { seen.push(`file:${f}`); return undefined; },
+  };
+  const out = html(`<ac:image><ri:attachment ri:filename="p.png"/></ac:image><ac:link><ri:attachment ri:filename="p.pdf"/></ac:link>`, opts);
+  assert.ok(out.includes('src="data:image/png;base64,AAAA"'));
+  assert.deepEqual(seen, ["image:p.png", "file:p.pdf"]);
+});
+
+test("6000 nested divs stop at the rendering limit without throwing", () => {
+  const src = "<div>".repeat(6000) + "deep" + "</div>".repeat(6000);
+  const r = parseConfluence(src);
+  assert.ok(r.html.includes("cf-depth-placeholder"));
+  assert.ok(!r.html.includes("deep"));
+  assert.ok(r.warnings.some((w) => w.includes("Maximum rendering depth")));
+});
+
+test("table colors accept HSL and named colors with readable contrast", () => {
+  const dark = html(`<table><tr><td data-highlight-colour="hsl(0, 0%, 0%)">x</td></tr></table>`);
+  assert.match(dark, /color: #f0f0f0/);
+  const light = html(`<table><tr><td data-highlight-colour="yellow">x</td></tr></table>`);
+  assert.match(light, /color: #1f2328/);
+  assert.ok(html(`<table><tr><td data-highlight-colour="transparent">x</td></tr></table>`).includes("transparent"));
 });

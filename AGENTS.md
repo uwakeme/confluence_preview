@@ -8,12 +8,15 @@ Preview **Confluence Storage Format** (the XHTML behind Confluence's Source Edit
 - Build:        `npm run build`          # esbuild → dist/extension.js + copies media/
 - Watch build:  `npm run watch`          # used by F5 debug launch
 - Test:         `npm test`               # node --test (pretest bundles the parser first)
+- Host test:    `npm run test:extension` # downloads VS Code 1.75 and runs real commands
 - Typecheck:    `npx tsc --noEmit`
 
 ## Project layout
 
 - `src/extension.ts` — entry; registers commands (`openPreview`, `refresh`, `copyHtml`, `exportMarkdown`, `exportHtml`), the webview panel serializer, document-change and editor-scroll wiring
-- `src/previewPanel.ts` — webview lifecycle, refresh / copy-HTML / export logic, settings-driven `ParseOptions`, local attachment resolution (confined to the source directory), standalone HTML export
+- `src/previewPanel.ts` — webview lifecycle, coalesced/cached refresh, copy-HTML / export logic, settings-driven `ParseOptions`, standalone HTML export
+- `src/localFiles.ts` — source-directory-confined attachment resolution with realpath/stat caching
+- `src/standaloneHtml.ts` — standalone HTML shell, nonce CSP, embedded images, relative attachment links
 - `src/links.ts` — pure URL helpers: `sanitizeHref`, `isAllowedExternalHref`, `buildPageUrl`, `buildJiraUrl` (no vscode imports, unit-testable)
 - `src/parser/` — `parseConfluence()` / `confluenceToMarkdown()` public API
   - `index.ts` — entry; second pass resolves inline TOC and same-page excerpt-include markers
@@ -28,15 +31,15 @@ Preview **Confluence Storage Format** (the XHTML behind Confluence's Source Edit
 - `src/media/` — webview assets (`style.css`, `script.js`, `highlight.min.js`) — copied into `dist/media/` by `esbuild.config.mjs`; the HTML shell is rendered inline by `previewPanel.ts`
 - `package.nls.json` / `package.nls.zh-cn.json` — command / setting display strings
 - `tests/test.confluence` — example Confluence source covering every supported macro and modern format (open in VS Code and run `Confluence: Open Preview` to inspect); `tests/sample-diagram.svg` is its local attachment
-- `tests/` — Node test-runner suites (`*.test.mjs`: security, macros, elements, outline, toc-excerpt, markdown, links, parse) importing `./parser.bundle.mjs`
-- `.github/workflows/ci.yml` — typecheck + build + test on push/PR; VSIX package on `v*` tags
+- `tests/` — Node test-runner suites (`*.test.mjs`: security, macros, elements, outline, toc-excerpt, markdown, links, parse, host) importing `./parser.bundle.mjs`; `tests/extension/` runs Extension Host smoke tests
+- `.github/workflows/ci.yml` — Ubuntu/Windows × Node 22/24 typecheck + build + tests, VS Code 1.75 Extension Host test; VSIX package on `v*` tags
 - `confluence.configuration.json` — language config (brackets, auto-closing pairs) for the `confluence` language
 - `.vscode/launch.json` — F5 launch config (`preLaunchTask: npm: watch`)
 
 ## Code style
 
 - TypeScript strict mode (`tsconfig.json: strict: true, noImplicitAny: true`), Node16 modules, ES2022 target
-- esbuild bundles `src/extension.ts` → `dist/extension.js` (CJS, `external: ["vscode"]`); webview assets copied verbatim — **no bundler on the browser side**
+- esbuild bundles `src/extension.ts` → `dist/extension.js` (CJS, Node 16 target, `external: ["vscode"]`); production builds are minified; webview assets copied verbatim — **no bundler on the browser side**
 - Use `cheerio` (already in `dependencies`) for HTML parsing; do not add `jsdom` or other HTML parsers
 - Indentation: 2 spaces, LF line endings, no trailing whitespace
 - Run `npm test` and `npx tsc --noEmit` before committing
@@ -44,6 +47,7 @@ Preview **Confluence Storage Format** (the XHTML behind Confluence's Source Edit
 ## Testing instructions
 
 - Unit tests: `npm test` — Node's built-in test runner over `tests/*.test.mjs`; the `pretest` script bundles `src/parser/index.ts` → `tests/parser.bundle.mjs` (gitignored), which the suites import
+- Extension Host tests: `npm run test:extension` uses `@vscode/test-electron` to launch VS Code 1.75; set `VSCODE_TEST_EXECUTABLE_PATH` to reuse a local executable without downloading
 - Add a `*.test.mjs` under `tests/` for every new parser behavior or macro renderer; assert on emitted HTML / outline / warnings
 - Keep `tests/test.confluence` warning-free — `parse.test.mjs` asserts it parses with zero warnings
 - After parser changes, open `tests/test.confluence` in VS Code with the preview pane to eyeball visual fidelity

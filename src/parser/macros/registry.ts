@@ -41,36 +41,36 @@ type MacroRenderer = (
   rawCdata: string,
 ) => string;
 
-const REGISTRY: Record<string, MacroRenderer> = {
-  code: renderCodeMacro,
-  toc: renderTocMacro,
-  "table-of-contents": renderTocMacro,
-  "table-of-content": renderTocMacro,
-  panel: renderPanelMacro,
-  note: renderNoteMacro,
-  info: renderInfoMacro,
-  warning: renderWarningMacro,
-  tip: renderTipMacro,
-  expand: renderExpandMacro,
-  status: renderStatusMacro,
-  excerpt: renderExcerptMacro,
-  "excerpt-include": renderExcerptIncludeMacro,
-  quote: renderQuoteMacro,
-  noformat: renderNoformatMacro,
-  children: renderChildrenMacro,
-  anchor: renderAnchorMacro,
-  jira: renderJiraMacro,
-  "user-mention": renderUserMentionMacro,
-  section: renderSectionMacro,
-  column: renderColumnMacro,
-  emoticon: renderEmoticonMacro,
-  cheese: renderEmoticonMacro,
-  link: renderLinkMacro,
-  pagelink: renderLinkMacro,
-};
+const REGISTRY = new Map<string, MacroRenderer>([
+  ["code", renderCodeMacro],
+  ["toc", renderTocMacro],
+  ["table-of-contents", renderTocMacro],
+  ["table-of-content", renderTocMacro],
+  ["panel", renderPanelMacro],
+  ["note", renderNoteMacro],
+  ["info", renderInfoMacro],
+  ["warning", renderWarningMacro],
+  ["tip", renderTipMacro],
+  ["expand", renderExpandMacro],
+  ["status", renderStatusMacro],
+  ["excerpt", renderExcerptMacro],
+  ["excerpt-include", renderExcerptIncludeMacro],
+  ["quote", renderQuoteMacro],
+  ["noformat", renderNoformatMacro],
+  ["children", renderChildrenMacro],
+  ["anchor", renderAnchorMacro],
+  ["jira", renderJiraMacro],
+  ["user-mention", renderUserMentionMacro],
+  ["section", renderSectionMacro],
+  ["column", renderColumnMacro],
+  ["emoticon", renderEmoticonMacro],
+  ["cheese", renderEmoticonMacro],
+  ["link", renderLinkMacro],
+  ["pagelink", renderLinkMacro],
+]);
 
 export function lookupMacro(name: string): MacroRenderer {
-  return REGISTRY[name.toLowerCase()] ?? fallbackMacro;
+  return REGISTRY.get(name.toLowerCase()) ?? fallbackMacro;
 }
 
 export function renderStructuredMacro(

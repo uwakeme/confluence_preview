@@ -19,8 +19,14 @@ export function renderJiraMacro(
   _bodyHtml: string,
   _rawCdata: string,
 ): string {
-  const key = (params["key"] ?? "").trim() || "PROJ-1";
+  const key = (params["key"] ?? "").trim();
   const base = params["baseurl"] ?? params["serverUrl"] ?? ctx.options.jiraBaseUrl;
+  if (!key) {
+    const query = (params["jql"] ?? params["jqlQuery"] ?? "").trim();
+    const label = query ? `Jira query: ${query}` : "Jira issue (missing key)";
+    ctx.warnings.push("Jira macro has no issue key");
+    return `<span class="cf-jira-link cf-jira-badge">🎫 ${escapeHtml(label)}</span>`;
+  }
   const href = buildJiraUrl(base, key);
   if (!href) {
     return `<span class="cf-jira-link cf-jira-badge" title="Set confluence-previewer.jiraBaseUrl to enable links">🎫 ${escapeHtml(key)}</span>`;

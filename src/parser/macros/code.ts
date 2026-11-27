@@ -6,21 +6,21 @@ import * as cheerio from "cheerio";
 import type { RenderContext } from "../elements";
 import { escapeAttr, escapeHtml } from "../sanitize";
 
-const LANG_ALIASES: Record<string, string> = {
-  js: "javascript",
-  ts: "typescript",
-  tsx: "typescript",
-  jsx: "javascript",
-  sh: "bash",
-  shell: "bash",
-  yml: "yaml",
-  md: "markdown",
-  objc: "objectivec",
-  "c++": "cpp",
-  "c#": "csharp",
-  py: "python",
-  rb: "ruby",
-};
+const LANG_ALIASES = new Map<string, string>([
+  ["js", "javascript"],
+  ["ts", "typescript"],
+  ["tsx", "typescript"],
+  ["jsx", "javascript"],
+  ["sh", "bash"],
+  ["shell", "bash"],
+  ["yml", "yaml"],
+  ["md", "markdown"],
+  ["objc", "objectivec"],
+  ["c++", "cpp"],
+  ["c#", "csharp"],
+  ["py", "python"],
+  ["rb", "ruby"],
+]);
 
 export function renderCodeMacro(
   $: cheerio.CheerioAPI,
@@ -31,7 +31,8 @@ export function renderCodeMacro(
   rawCdata: string,
 ): string {
   const rawLang = (params["language"] ?? params["lang"] ?? "").trim().toLowerCase();
-  const language = LANG_ALIASES[rawLang] ?? (rawLang || "plaintext");
+  const safeLang = /^[a-z][a-z0-9_+-]*$/.test(rawLang) ? rawLang : "plaintext";
+  const language = LANG_ALIASES.get(safeLang) ?? safeLang;
   const title = params["title"] ?? params["caption"];
   const collapse = isTruthy(params["collapse"]);
   const linenumbers = isTruthy(params["linenumbers"]);

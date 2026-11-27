@@ -12,7 +12,7 @@ import { escapeAttr } from "../sanitize";
 export function renderAnchorMacro(
   $: cheerio.CheerioAPI,
   _el: cheerio.Cheerio<any>,
-  _ctx: RenderContext,
+  ctx: RenderContext,
   params: Record<string, string>,
   _bodyHtml: string,
   _rawCdata: string,
@@ -24,5 +24,5 @@ export function renderAnchorMacro(
     ""
   ).trim();
   if (!name) return "";
-  return `<span id="${escapeAttr(name)}" class="cf-anchor"></span>`;
+  return `<span id="${escapeAttr(ctx.outline.reserveId(name))}" class="cf-anchor"></span>`;
 }

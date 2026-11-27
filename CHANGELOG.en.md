@@ -13,6 +13,30 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Standalone HTML export embeds readable local images and converts local attachments to relative links; oversized or unreadable images show a clear placeholder.
+- Narrow preview panels automatically hide the outline while keeping it available on demand; outline toggles are keyboard-operable and table scroll regions are focusable.
+- Added real extension-command tests on the minimum supported VS Code version, with Windows and Ubuntu coverage.
+
+### Fixed
+
+- Deeply nested link macros no longer freeze the preview, and excessively deep content shows an omission notice instead of crashing.
+- Fixed unsafe link-protocol bypasses, heading-anchor collisions, broken local jumps in excerpt copies, and lost text in mixed CDATA parameters.
+- Fixed inline page references, `pagelink` titles, missing Jira issue keys, and Markdown code fences, blank lines, and block-marker exports.
+- High-contrast themes keep text readable; narrow panels no longer squeeze the content, and long links and code wrap or scroll correctly.
+- Refreshes reuse unchanged syntax highlighting while preserving collapsed sections, reading position, and code scroll position; the preview returns to the top when the editor is above the first heading.
+- Switching between documents in different directories limits preview access to the current document directory and extension resources; parse errors still show the real unsaved state.
+
+### Changed
+
+- The preview shortcut is now `Ctrl+Alt+V` (`Cmd+Alt+V` on macOS), leaving the editor paste shortcut untouched.
+- Builds and installers are slimmer and exclude development dependencies, tests, and source; production builds are minified.
+
+### Security
+
+- Links allow only safe protocols, standalone HTML uses a strict content security policy, and local attachments remain confined to the source directory.
+
 ## [0.2.0] - 2026-11-16
 
 ### Added

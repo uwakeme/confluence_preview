@@ -15,9 +15,9 @@ test("outline nests by heading level", () => {
 
 test("duplicate headings get unique, stable ids", () => {
   const r = parseConfluence(`<h2>Setup</h2><p>x</p><h2>Setup</h2>`);
-  assert.deepEqual(r.outline.map((n) => n.id), ["h-setup-1", "h-setup-2"]);
-  assert.ok(r.html.includes('id="h-setup-1"'));
-  assert.ok(r.html.includes('id="h-setup-2"'));
+  assert.deepEqual(r.outline.map((n) => n.id), ["cf-h-setup-1", "cf-h-setup-2"]);
+  assert.ok(r.html.includes('id="cf-h-setup-1"'));
+  assert.ok(r.html.includes('id="cf-h-setup-2"'));
 });
 
 test("ids are stable when unrelated content changes", () => {
@@ -28,12 +28,12 @@ test("ids are stable when unrelated content changes", () => {
 
 test("CJK heading text is kept in the slug", () => {
   const r = parseConfluence(`<h1>安装指南</h1>`);
-  assert.equal(r.outline[0].id, "h-安装指南-1");
+  assert.equal(r.outline[0].id, "cf-h-安装指南-1");
 });
 
 test("empty heading text falls back to 'section'", () => {
   const r = parseConfluence(`<h1>   </h1>`);
-  assert.equal(r.outline[0].id, "h-section-1");
+  assert.equal(r.outline[0].id, "cf-h-section-1");
 });
 
 test("sourceOffset points at the real heading tag", () => {
@@ -75,4 +75,21 @@ test("heading with attributes still gets an offset", () => {
 test("outline text strips inline markup", () => {
   const r = parseConfluence(`<h1>Hello <em>world</em> &amp; more</h1>`);
   assert.equal(r.outline[0].text, "Hello world & more");
+});
+
+test("attribute, quoted comment, and CDATA decoys do not shift source offsets", () => {
+  const src = `<div title="<h1>Fake</h1>" data-x='> <h2>Fake2</h2>'>` +
+    `<!-- > <h3>Fake3</h3> --><![CDATA[<h4>Fake4</h4>]]>` +
+    `<h1 id="real">Real</h1>`;
+  const r = parseConfluence(src);
+  assert.equal(r.outline.length, 1);
+  assert.equal(r.outline[0].sourceOffset, src.indexOf("<h1 id="));
+});
+
+test("valid original heading ids are preserved and duplicates are removed", () => {
+  const r = parseConfluence(`<h1 id="cf-content">A</h1><h2>B</h2><h2 id="cf-content">C</h2>`);
+  const flatten = (nodes) => nodes.flatMap((n) => [n, ...flatten(n.children)]);
+  assert.deepEqual(flatten(r.outline).map((n) => n.id), ["cf-content", "cf-h-b-1", "cf-content-2"]);
+  const ids = [...r.html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length);
 });

@@ -1,44 +1,47 @@
-# Files / folders vsce should NOT include in the .vsix package.
-# (node_modules, dist, .vscode-test are already excluded by vsce defaults.)
+# Dependencies are bundled into dist/extension.js; never ship node_modules
+# (including optional native/extraneous packages such as Sharp).
+node_modules/**
+**/node_modules/**
 
-# Source files — they get bundled into dist/ by esbuild
+# Source, tests, and generated source maps.
 src/**
 *.ts
 !dist/**/*.d.ts
-
-# Tests and dev artifacts
+dist/**/*.map
+**/*.map
 tests/**
-tests/**/*
 *.test.mjs
 tests/manual-parse.bundle.mjs
 tests/demo.rendered.html
 
-# Build config and harness
-.esbuild/
+# Package manager and build artifacts.
+package-lock.json
+npm-shrinkwrap.json
+*.tgz
+*.vsix
+*.tsbuildinfo
+.esbuild/**
 esbuild.config.mjs
 tsconfig.json
 .harness/**
 
-# Editor / OS junk
+# Editor / OS junk.
 .vscode/**
 .vscode-test/**
 .DS_Store
 *.log
-*.map
+npm-debug.log*
 
-# Screenshots are for README only — don't ship in .vsix
-# (icon.png stays: it's referenced by package.json)
+# Screenshots are for README only — icon.png stays (package.json references it).
 image/preview-*.png
 image/*.tmp.png
 
-# Git + GitHub
+# Git, CI, and agent documentation.
 .git/**
 .gitignore
 .github/**
-
-# AI agent docs (not user-facing)
 AGENTS.md
 
-# Keep these — they ship with the extension
+# Runtime assets that must ship with the extension.
 !dist/media/**
 !confluence.configuration.json

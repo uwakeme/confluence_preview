@@ -7,28 +7,24 @@ import { PreviewPanel } from "./previewPanel";
 
 export function activate(context: vscode.ExtensionContext) {
   const previewPanel = new PreviewPanel(context);
+  const register = (
+    command: string,
+    handler: () => void | Promise<void>,
+  ): vscode.Disposable => vscode.commands.registerCommand(command, async () => {
+    try {
+      await handler();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      void vscode.window.showErrorMessage(`Confluence preview command failed: ${message}`);
+    }
+  });
 
   context.subscriptions.push(
-    vscode.commands.registerCommand(
-      "confluence-previewer.openPreview",
-      () => previewPanel.openForActiveEditor(),
-    ),
-    vscode.commands.registerCommand(
-      "confluence-previewer.refresh",
-      () => previewPanel.refresh(),
-    ),
-    vscode.commands.registerCommand(
-      "confluence-previewer.copyHtml",
-      () => previewPanel.copyRenderedHtml(),
-    ),
-    vscode.commands.registerCommand(
-      "confluence-previewer.exportMarkdown",
-      () => previewPanel.exportMarkdown(),
-    ),
-    vscode.commands.registerCommand(
-      "confluence-previewer.exportHtml",
-      () => previewPanel.exportStandaloneHtml(),
-    ),
+    register("confluence-previewer.openPreview", () => previewPanel.openForActiveEditor()),
+    register("confluence-previewer.refresh", () => previewPanel.refresh()),
+    register("confluence-previewer.copyHtml", () => previewPanel.copyRenderedHtml()),
+    register("confluence-previewer.exportMarkdown", () => previewPanel.exportMarkdown()),
+    register("confluence-previewer.exportHtml", () => previewPanel.exportStandaloneHtml()),
   );
 
   // Restore the preview panel after a window reload.
@@ -46,22 +42,24 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.workspace.onDidSaveTextDocument((doc) => {
       previewPanel.onDocumentChanged(doc);
     }),
-    vscode.workspace.onDidChangeTextDocument((e) => {
-      previewPanel.onDocumentChanged(e.document, /* debounce */ true);
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      previewPanel.onDocumentChanged(event.document, /* debounce */ true);
     }),
   );
 
-  // Re-render when the active editor changes (user opens a different file).
+  // An open preview follows supported active editors, including documents in
+  // other workspace folders. PreviewPanel recreates its webview when the
+  // authorized source directory changes.
   context.subscriptions.push(
     vscode.window.onDidChangeActiveTextEditor((editor) => {
-      if (editor) previewPanel.onDocumentChanged(editor.document);
+      previewPanel.onActiveEditorChanged(editor);
     }),
   );
 
   // Editor scroll → preview scroll sync.
   context.subscriptions.push(
-    vscode.window.onDidChangeTextEditorVisibleRanges((e) => {
-      previewPanel.onEditorScroll(e.textEditor);
+    vscode.window.onDidChangeTextEditorVisibleRanges((event) => {
+      previewPanel.onEditorScroll(event.textEditor);
     }),
   );
 
@@ -78,8 +76,10 @@ export function activate(context: vscode.ExtensionContext) {
   };
   syncHtmlContext();
   context.subscriptions.push(
-    vscode.workspace.onDidChangeConfiguration((e) => {
-      if (e.affectsConfiguration("confluence-previewer")) syncHtmlContext();
+    vscode.workspace.onDidChangeConfiguration((event) => {
+      if (!event.affectsConfiguration("confluence-previewer")) return;
+      syncHtmlContext();
+      previewPanel.refresh();
     }),
   );
 }

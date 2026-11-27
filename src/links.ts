@@ -17,11 +17,23 @@ export function isAllowedExternalHref(href: string): boolean {
   }
 }
 
-/** Render-level href guard: neutralize script-bearing schemes. */
+/** Render-level href guard: allow only inert, explicitly supported URLs. */
 export function sanitizeHref(href: string): string {
-  const trimmed = href.trim();
-  if (/^(?:javascript|data|vbscript):/i.test(trimmed)) return "#";
-  return trimmed;
+  let cleaned = String(href).replace(/[\x00-\x20\x7f]+/g, "");
+  let decoded = cleaned;
+  for (let i = 0; i < 3; i++) {
+    try {
+      const next = decodeURIComponent(decoded);
+      if (next === decoded) break;
+      decoded = next.replace(/[\x00-\x20\x7f]+/g, "");
+    } catch {
+      break;
+    }
+  }
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(decoded)?.[1]?.toLowerCase();
+  if (scheme && !["http", "https", "mailto"].includes(scheme)) return "#";
+  cleaned = cleaned.replace(/[\x00-\x20\x7f]+/g, "");
+  return cleaned || "#";
 }
 
 /**

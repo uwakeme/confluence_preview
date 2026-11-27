@@ -18,7 +18,7 @@ import {
   styleAttr,
 } from "./sanitize";
 import type { OutlineCollector, ParseOptions } from "./types";
-import { sanitizeHref } from "../links";
+import { sanitizeHref, buildPageUrl } from "../links";
 import { renderStructuredMacro, renderInlineMacro, renderAcLink } from "./macros/registry";
 
 const INLINE_STYLE_PROPS = new Set([
@@ -40,23 +40,33 @@ const CELL_STYLE_PROPS = new Set([
  * Walk all children of `el` and produce their rendered HTML.
  * Text nodes are escaped; element nodes are routed through renderElement().
  */
+const MAX_RENDER_DEPTH = 256;
+
 export function renderChildren(
   $: cheerio.CheerioAPI,
   el: AnyNode,
   ctx: RenderContext,
 ): string {
-  const children = $(el).contents();
-  let out = "";
-  for (let i = 0; i < children.length; i++) {
-    const node = children[i]!;
-    if (node.type === "text") {
-      out += escapeHtml((node as any).data as string);
-    } else if (node.type === "tag") {
-      out += renderElement($, cheerio.default(node as any), ctx);
-    }
-    // Skip comments, CDATA, etc.
+  if (ctx.depth >= MAX_RENDER_DEPTH) {
+    ctx.warnings.push(`Maximum rendering depth exceeded (${MAX_RENDER_DEPTH})`);
+    return '<div class="cf-depth-placeholder">Content omitted: nesting limit reached</div>';
   }
-  return out;
+  ctx.depth++;
+  try {
+    const children = $(el).contents();
+    let out = "";
+    for (let i = 0; i < children.length; i++) {
+      const node = children[i]!;
+      if (node.type === "text") {
+        out += escapeHtml((node as any).data as string);
+      } else if (node.type === "tag") {
+        out += renderElement($, cheerio.default(node as any), ctx);
+      }
+    }
+    return out;
+  } finally {
+    ctx.depth--;
+  }
 }
 
 /**
@@ -79,6 +89,9 @@ export function renderElement(
   if (tag === "ac:emoticon") {
     return renderInlineMacro($, el, ctx);
   }
+  if (tag.startsWith("ri:")) {
+    return renderRiReference($, el, ctx, tag);
+  }
   if (tag === "ac:image") {
     return renderAcImage($, el, ctx);
   }
@@ -88,7 +101,7 @@ export function renderElement(
   if (tag === "ac:layout" || tag === "ac:layout-section" || tag === "ac:layout-cell") {
     return renderLayout($, el, ctx, tag);
   }
-  if (tag.startsWith("ac:") || tag.startsWith("ri:")) {
+  if (tag.startsWith("ac:")) {
     // Unknown AC/RI element: render its children inline as best-effort.
     return renderChildren($, el[0]!, ctx);
   }
@@ -184,7 +197,7 @@ export function renderElement(
       return renderImg($, el, ctx);
 
     case "table":
-      return `<div class="cf-table-wrapper"><table class="cf-table">${renderChildren(
+      return `<div class="cf-table-wrapper" tabindex="0" role="region" aria-label="Scrollable table"><table class="cf-table">${renderChildren(
         $,
         el[0]!,
         ctx,
@@ -251,6 +264,35 @@ export function renderElement(
 // Confluence-specific element renderers
 // ----------------------------------------------------------------------
 
+function renderRiReference(
+  $: cheerio.CheerioAPI,
+  el: Cheerio<any>,
+  ctx: RenderContext,
+  tag: string,
+): string {
+  if (tag === "ri:page") {
+    const title = el.attr("ri:content-title") ?? el.attr("title") ?? "Page";
+    const href = buildPageUrl(ctx.options.baseUrl, el.attr("ri:space-key"), title);
+    return href
+      ? `<a class="cf-link cf-page-link" href="${escapeAttr(href)}" target="_blank" rel="noopener">${escapeHtml(title)}</a>`
+      : `<span class="cf-page-link cf-page-placeholder" title="Internal page (offline)">${escapeHtml(title)}</span>`;
+  }
+  if (tag === "ri:user") {
+    const id = el.attr("ri:username") ?? el.attr("ri:account-id") ?? el.attr("ri:userkey") ?? "user";
+    return `<span class="cf-user-mention" title="${escapeAttr(id)}">@user</span>`;
+  }
+  if (tag === "ri:attachment") {
+    const filename = el.attr("ri:filename") ?? "attachment";
+    const local = ctx.options.resolveLocalFile?.(filename);
+    return `<a class="cf-link cf-attachment-link" href="#"${local ? ` data-attachment="${escapeAttr(filename)}"` : ""} title="${local ? "Open local attachment" : "Attachment (not resolvable offline)"}">📎 ${escapeHtml(filename)}</a>`;
+  }
+  if (tag === "ri:url") {
+    const href = sanitizeHref(el.attr("ri:value") ?? "#");
+    return `<a class="cf-link" href="${escapeAttr(href)}" target="_blank" rel="noopener">${escapeHtml(href)}</a>`;
+  }
+  return renderChildren($, el[0]!, ctx);
+}
+
 function renderAcImage(
   $: cheerio.CheerioAPI,
   el: Cheerio<any>,
@@ -279,7 +321,7 @@ function renderAcImage(
 
   let inner: string;
   const localSrc = filename
-    ? ctx.options.resolveLocalFile?.(filename)
+    ? ctx.options.resolveLocalImage?.(filename) ?? ctx.options.resolveLocalFile?.(filename)
     : undefined;
   if (localSrc) {
     inner = `<img class="${cls}" src="${escapeAttr(localSrc)}" alt="${escapeAttr(
@@ -327,7 +369,7 @@ function renderImg(
   }
   // Relative/local path: try to resolve against the source file's folder.
   if (!/^[a-z][a-z0-9+.-]*:/i.test(src)) {
-    const local = ctx.options.resolveLocalFile?.(src);
+    const local = ctx.options.resolveLocalImage?.(src) ?? ctx.options.resolveLocalFile?.(src);
     if (local) {
       return `<img class="cf-image" src="${escapeAttr(local)}" alt="${escapeAttr(alt)}"${dims}${titleAttr}/>`;
     }
@@ -426,6 +468,7 @@ function collectCellAttrs(el: Cheerio<any>, isHeader: boolean): string {
  * Shared context passed down through recursion.
  */
 export interface RenderContext {
+  depth: number;
   outline: OutlineCollector;
   /** Every macro name encountered, including nested ones. */
   macros: string[];

@@ -1,28 +1,54 @@
 /**
  * PreviewPanel — owns the lifecycle of the Confluence preview webview.
  *
- * Design:
- * - One singleton preview panel per VS Code window.
- * - Tracks the document the preview is currently bound to. Refresh only
- *   fires when that document emits a change.
- * - Source HTML is sent via postMessage; webview is just a renderer.
+ * Source parsing is synchronous, so refreshes are coalesced instead of being
+ * moved to a worker. Results are cached by document version and parse config.
  */
 
 import * as path from "node:path";
-import { statSync, realpathSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import * as vscode from "vscode";
 import { parseConfluence, confluenceToMarkdown } from "./parser";
-import type { OutlineNode, ParseOptions } from "./parser";
+import type { OutlineNode, ParseOptions, ParseResult } from "./parser";
 import { isAllowedExternalHref } from "./links";
-import { escapeHtml } from "./parser/sanitize";
+import { escapeHtml, escapeAttr } from "./parser/sanitize";
+import { LocalFileResolver, pathsEqual } from "./localFiles";
+import {
+  buildStandaloneHtml,
+  imageDataUri,
+  imageMimeType,
+  imagePlaceholderDataUri,
+  linkStandaloneAttachments,
+  MAX_EMBEDDED_IMAGE_BYTES,
+  relativeFileHref,
+} from "./standaloneHtml";
+
+// The parser adds resolveLocalImage alongside resolveLocalFile. Keeping the
+// intersection here also lets the host typecheck while that change lands.
+type HostParseOptions = ParseOptions & {
+  resolveLocalImage?: (filename: string) => string | undefined;
+};
+
+const MAX_PARSE_CACHE_ENTRIES = 20;
+const MAX_MESSAGE_FIELD_LENGTH = 4096;
+const MAX_NAVIGATION_TARGET_LENGTH = 512;
 
 export class PreviewPanel {
   private panel: vscode.WebviewPanel | undefined;
   private currentDoc: vscode.TextDocument | undefined;
-  private currentDirty = false;
+  private authorizedDocRoot: string | undefined;
   private refreshTimer: NodeJS.Timeout | undefined;
+  private pendingRefresh = false;
+  private refreshInFlight: Promise<void> | undefined;
+  private refreshCycle = 0;
   private lastOutline: OutlineNode[] = [];
+  private readonly parseCache = new Map<string, ParseResult>();
+  private lastRenderedPanel: vscode.WebviewPanel | undefined;
+  private lastRenderedKey: string | undefined;
+  private lastRenderedDirty: boolean | undefined;
+  private localResolver: LocalFileResolver | undefined;
+  private localResolverDocument: string | undefined;
 
   constructor(private readonly context: vscode.ExtensionContext) {}
 
@@ -46,31 +72,43 @@ export class PreviewPanel {
     }
     this.bindDoc(editor.document);
     this.showPanel();
-    void this.refreshNow();
+    this.requestRefresh();
+  }
+
+  /** Switch an already-open preview without stealing editor focus. */
+  onActiveEditorChanged(editor: vscode.TextEditor | undefined): void {
+    if (!this.panel || !editor || !this.isSupported(editor.document)) return;
+    this.bindDoc(editor.document);
+    this.showPanel(false);
+    this.requestRefresh();
   }
 
   refresh(): void {
-    void this.refreshNow();
+    // An explicit refresh retries failures but still reuses valid parsed data.
+    this.lastRenderedKey = undefined;
+    this.requestRefresh();
   }
 
   onDocumentChanged(doc: vscode.TextDocument, debounce = false): void {
     if (!this.panel || !this.currentDoc) return;
-    if (doc.uri.toString() !== this.currentDoc.uri.toString()) return;
+    if (!sameDocument(doc, this.currentDoc)) return;
 
-    this.currentDirty = doc.isDirty;
+    this.localResolver?.invalidate();
+    // The text version usually changes the cache key anyway. Clearing here
+    // also lets a save observe newly added or replaced local attachments.
+    this.parseCache.clear();
     if (debounce) {
-      if (this.refreshTimer) clearTimeout(this.refreshTimer);
       const ms = this.config().get<number>("refreshDebounce", 250);
-      this.refreshTimer = setTimeout(() => void this.refreshNow(), Math.max(0, ms));
+      this.requestRefresh(Math.max(0, ms));
     } else {
-      void this.refreshNow();
+      this.requestRefresh();
     }
   }
 
   /** Editor scrolled → keep the preview at the corresponding heading. */
   onEditorScroll(editor: vscode.TextEditor): void {
     if (!this.panel || !this.panel.visible || !this.currentDoc) return;
-    if (editor.document.uri.toString() !== this.currentDoc.uri.toString()) return;
+    if (!sameDocument(editor.document, this.currentDoc)) return;
     const topLine = editor.visibleRanges[0]?.start.line ?? 0;
 
     let target: OutlineNode | undefined;
@@ -80,15 +118,16 @@ export class PreviewPanel {
       if (line <= topLine) target = node;
       else break;
     }
-    if (target) {
-      void this.panel.webview.postMessage({ command: "syncScroll", target: target.id });
-    }
+    void Promise.resolve(this.panel.webview.postMessage({
+      command: "syncScroll",
+      target: target?.id ?? null,
+    })).catch((error) => showError("Unable to synchronize preview scrolling", error));
   }
 
   async copyRenderedHtml(): Promise<void> {
     const doc = this.targetDoc();
     if (!doc) return this.noDocumentMessage();
-    const { html } = parseConfluence(doc.getText(), this.parseOptions());
+    const { html } = parseConfluence(doc.getText(), this.parseOptions(doc, this.panel));
     await vscode.env.clipboard.writeText(html);
     void vscode.window.showInformationMessage("Rendered HTML copied to clipboard.");
   }
@@ -96,7 +135,7 @@ export class PreviewPanel {
   async exportMarkdown(): Promise<void> {
     const doc = this.targetDoc();
     if (!doc) return this.noDocumentMessage();
-    const md = confluenceToMarkdown(doc.getText(), this.parseOptions());
+    const md = confluenceToMarkdown(doc.getText(), this.parseOptions(doc, this.panel));
     const target = await vscode.window.showSaveDialog({
       defaultUri: vscode.Uri.file(doc.uri.fsPath.replace(/\.[^.]+$/, "") + ".md"),
       filters: { Markdown: ["md"] },
@@ -109,29 +148,63 @@ export class PreviewPanel {
   async exportStandaloneHtml(): Promise<void> {
     const doc = this.targetDoc();
     if (!doc) return this.noDocumentMessage();
-    const result = parseConfluence(doc.getText(), this.parseOptions());
-    const html = await this.buildStandaloneHtml(result.html, path.basename(doc.fileName));
     const target = await vscode.window.showSaveDialog({
       defaultUri: vscode.Uri.file(doc.uri.fsPath.replace(/\.[^.]+$/, "") + ".html"),
       filters: { HTML: ["html"] },
     });
     if (!target) return;
+
+    // Export always parses the current text again with portable file callbacks.
+    const warnings = new Set<string>();
+    const attachmentLinks = new Map<string, string>();
+    const options = this.parseOptions(
+      doc,
+      undefined,
+      path.dirname(target.fsPath),
+      warnings,
+      attachmentLinks,
+    );
+    const result = parseConfluence(doc.getText(), options);
+    const mediaRoot = path.join(this.context.extensionPath, "dist", "media");
+    const [css, hljs] = await Promise.all([
+      readFile(path.join(mediaRoot, "style.css"), "utf8"),
+      readFile(path.join(mediaRoot, "highlight.min.js"), "utf8"),
+    ]);
+    const html = buildStandaloneHtml({
+      title: path.basename(doc.fileName),
+      bodyHtml: linkStandaloneAttachments(result.html, attachmentLinks),
+      css,
+      highlightJs: hljs,
+      nonce: randomBytes(16).toString("base64url"),
+      language: vscode.env.language,
+    });
     await vscode.workspace.fs.writeFile(target, Buffer.from(html, "utf8"));
     void vscode.window.showInformationMessage(`Standalone HTML exported to ${target.fsPath}`);
+    if (warnings.size > 0) {
+      void vscode.window.showWarningMessage(
+        `Standalone HTML exported with ${warnings.size} local image warning(s). ` +
+        "Oversized or unsupported images remain placeholders.",
+      );
+    }
   }
 
   /** Called by the webview panel serializer on window reload. */
   async restore(panel: vscode.WebviewPanel, state: unknown): Promise<void> {
     this.panel = panel;
     this.attachPanel(panel);
-    const uri = (state as { uri?: string } | undefined)?.uri;
-    if (!uri) return;
+    const uri = (state as { uri?: unknown } | undefined)?.uri;
+    if (typeof uri !== "string" || !uri || uri.length > MAX_MESSAGE_FIELD_LENGTH) return;
     try {
       const doc = await vscode.workspace.openTextDocument(vscode.Uri.parse(uri));
+      if (!this.isSupported(doc)) return;
       this.bindDoc(doc);
-      void this.refreshNow();
-    } catch {
-      // Document no longer exists — leave the empty shell.
+      // Serialized panels do not expose their original resource roots. Replace
+      // the panel unconditionally instead of trusting restored permissions.
+      this.disposePanel();
+      this.showPanel(false);
+      this.requestRefresh();
+    } catch (error) {
+      showError("Unable to restore the Confluence preview", error);
     }
   }
 
@@ -165,64 +238,127 @@ export class PreviewPanel {
   }
 
   private bindDoc(doc: vscode.TextDocument): void {
+    const documentKey = doc.uri.toString();
+    const changed = this.currentDoc?.uri.toString() !== documentKey;
     this.currentDoc = doc;
-    this.currentDirty = doc.isDirty;
+
+    if (changed) {
+      this.refreshCycle++;
+      this.cancelPendingRefresh();
+      this.parseCache.clear();
+      this.lastOutline = [];
+      this.lastRenderedPanel = undefined;
+      this.lastRenderedKey = undefined;
+      this.lastRenderedDirty = undefined;
+      this.localResolver = undefined;
+      this.localResolverDocument = undefined;
+    }
+
+    const docDir = path.dirname(doc.uri.fsPath);
+    if (this.panel && this.authorizedDocRoot && !pathsEqual(this.authorizedDocRoot, docDir)) {
+      // Webview resource roots are fixed at creation. Never broaden them to a
+      // workspace: replace the panel when the source directory changes.
+      this.disposePanel();
+    }
     if (this.panel) {
       this.panel.title = `Confluence Preview — ${path.basename(doc.fileName)}`;
     }
   }
 
-  private parseOptions(): ParseOptions {
+  private localFilesFor(doc: vscode.TextDocument): LocalFileResolver {
+    const key = doc.uri.toString();
+    if (!this.localResolver || this.localResolverDocument !== key) {
+      this.localResolver = new LocalFileResolver(path.dirname(doc.uri.fsPath));
+      this.localResolverDocument = key;
+    }
+    return this.localResolver;
+  }
+
+  private parseOptions(
+    doc: vscode.TextDocument,
+    panel: vscode.WebviewPanel | undefined = this.panel,
+    linkDirectory?: string,
+    warnings?: Set<string>,
+    attachmentLinks?: Map<string, string>,
+  ): HostParseOptions {
     const cfg = this.config();
     const localFiles = cfg.get<boolean>("localFiles", true);
+    const resolver = localFiles ? this.localFilesFor(doc) : undefined;
+    const standalone = linkDirectory !== undefined;
+
+    const resolveLocalFile = resolver
+      ? (filename: string): string | undefined => {
+          const absolute = resolver.resolve(filename);
+          if (!absolute) return undefined;
+          if (standalone) {
+            const href = relativeFileHref(linkDirectory, absolute);
+            attachmentLinks?.set(filename, href);
+            return href;
+          }
+          if (!panel) return undefined;
+          return panel.webview.asWebviewUri(vscode.Uri.file(absolute)).toString();
+        }
+      : undefined;
+
+    const resolveLocalImage = resolver
+      ? (filename: string): string | undefined => {
+          if (!standalone) return resolveLocalFile?.(filename);
+          const info = resolver.stat(filename);
+          if (!info) return undefined;
+          const mimeType = imageMimeType(filename) ?? imageMimeType(info.path);
+          if (!mimeType) {
+            warnings?.add(`Unsupported local image: ${filename}`);
+            return imagePlaceholderDataUri();
+          }
+          if (info.size > MAX_EMBEDDED_IMAGE_BYTES) {
+            warnings?.add(`Local image exceeds the 5 MiB export limit: ${filename}`);
+            return imagePlaceholderDataUri();
+          }
+          try {
+            const buffer = resolver.read(filename, MAX_EMBEDDED_IMAGE_BYTES);
+            if (!buffer) {
+              warnings?.add(`Unable to read local image within the 5 MiB export limit: ${filename}`);
+              return imagePlaceholderDataUri();
+            }
+            const uri = imageDataUri(buffer, mimeType);
+            if (!uri) {
+              warnings?.add(`Local image exceeds the 5 MiB export limit: ${filename}`);
+              return imagePlaceholderDataUri();
+            }
+            return uri;
+          } catch {
+            warnings?.add(`Unable to read local image: ${filename}`);
+            return imagePlaceholderDataUri();
+          }
+        }
+      : undefined;
+
     return {
       baseUrl: cfg.get<string>("baseUrl", ""),
       jiraBaseUrl: cfg.get<string>("jiraBaseUrl", ""),
-      resolveLocalFile: localFiles
-        ? (filename) => {
-            const abs = this.resolveLocalPath(filename);
-            if (!abs || !this.panel) return undefined;
-            return this.panel.webview.asWebviewUri(vscode.Uri.file(abs)).toString();
-          }
-        : undefined,
+      resolveLocalFile,
+      resolveLocalImage,
     };
   }
 
-  /**
-   * Resolve an attachment filename against the source file's directory.
-   * Confined to that directory tree (no traversal, no remote URLs).
-   */
-  private resolveLocalPath(filename: string): string | undefined {
-    if (!this.currentDoc || !filename || filename.includes("\0")) return undefined;
-    if (/^[a-z][a-z0-9+.-]*:/i.test(filename)) return undefined;
-    if (path.isAbsolute(filename)) return undefined;
-    const docDir = path.dirname(this.currentDoc.uri.fsPath);
-    const abs = path.resolve(docDir, filename);
-    try {
-      const real = realpathSync(abs);
-      const realDir = realpathSync(docDir);
-      if (real !== realDir && !real.startsWith(realDir + path.sep)) return undefined;
-      if (!statSync(real).isFile()) return undefined;
-      return real;
-    } catch {
-      return undefined;
-    }
+  private resolveLocalPath(filename: string, doc = this.currentDoc): string | undefined {
+    if (!doc) return undefined;
+    return this.localFilesFor(doc).resolve(filename);
   }
 
-  private showPanel(): void {
+  private mediaRoot(): string {
+    return path.join(this.context.extensionPath, "dist", "media");
+  }
+
+  private showPanel(reveal = true): void {
     if (this.panel) {
-      this.panel.reveal(vscode.ViewColumn.Beside);
+      if (reveal) this.panel.reveal(vscode.ViewColumn.Beside);
       return;
     }
 
-    const mediaRoot = path.join(this.context.extensionPath, "dist", "media");
-    const roots = [
-      vscode.Uri.file(mediaRoot),
-      ...(vscode.workspace.workspaceFolders ?? []).map((f) => f.uri),
-    ];
-    if (this.currentDoc) {
-      roots.push(vscode.Uri.file(path.dirname(this.currentDoc.uri.fsPath)));
-    }
+    const docDir = this.currentDoc ? path.dirname(this.currentDoc.uri.fsPath) : undefined;
+    const roots = [vscode.Uri.file(this.mediaRoot())];
+    if (docDir) roots.push(vscode.Uri.file(docDir));
 
     const panel = vscode.window.createWebviewPanel(
       "confluencePreview",
@@ -236,51 +372,212 @@ export class PreviewPanel {
         localResourceRoots: roots,
       },
     );
+    this.authorizedDocRoot = docDir;
     this.panel = panel;
     this.attachPanel(panel);
   }
 
   private attachPanel(panel: vscode.WebviewPanel): void {
-    const mediaRoot = path.join(this.context.extensionPath, "dist", "media");
-    const styleUri = panel.webview.asWebviewUri(vscode.Uri.file(path.join(mediaRoot, "style.css")));
-    const scriptUri = panel.webview.asWebviewUri(vscode.Uri.file(path.join(mediaRoot, "script.js")));
-    const hlUri = panel.webview.asWebviewUri(vscode.Uri.file(path.join(mediaRoot, "highlight.min.js")));
+    const styleUri = panel.webview.asWebviewUri(vscode.Uri.file(path.join(this.mediaRoot(), "style.css")));
+    const scriptUri = panel.webview.asWebviewUri(vscode.Uri.file(path.join(this.mediaRoot(), "script.js")));
+    const hlUri = panel.webview.asWebviewUri(vscode.Uri.file(path.join(this.mediaRoot(), "highlight.min.js")));
 
+    this.parseCache.clear();
+    this.lastRenderedPanel = undefined;
+    this.lastRenderedKey = undefined;
+    this.lastRenderedDirty = undefined;
     panel.webview.html = renderPreviewShell(
       styleUri.toString(),
       scriptUri.toString(),
       hlUri.toString(),
       panel.webview.cspSource,
+      vscode.env.language,
     );
 
     panel.onDidDispose(() => {
+      if (this.panel !== panel) return;
       this.panel = undefined;
+      this.authorizedDocRoot = undefined;
       this.currentDoc = undefined;
-      this.currentDirty = false;
+      this.refreshCycle++;
+      this.cancelPendingRefresh();
+      this.parseCache.clear();
       this.lastOutline = [];
-      if (this.refreshTimer) clearTimeout(this.refreshTimer);
+      this.lastRenderedPanel = undefined;
+      this.lastRenderedKey = undefined;
+      this.lastRenderedDirty = undefined;
+      this.localResolver = undefined;
+      this.localResolverDocument = undefined;
       void vscode.commands.executeCommand("setContext", "confluence-previewer.previewActive", false);
     });
 
-    panel.webview.onDidReceiveMessage((msg) => {
-      if (!msg || typeof msg !== "object") return;
+    panel.webview.onDidReceiveMessage((message: unknown) => {
+      const msg = validateWebviewMessage(message);
+      if (!msg) return;
       switch (msg.command) {
         case "ready":
-          void this.refreshNow();
+          this.requestRefresh();
           break;
         case "navigate":
-          void this.handleNavigate(msg.target as string);
+          void this.runHostAction(() => this.handleNavigate(msg.target!));
           break;
         case "openLink":
-          void this.handleOpenLink(msg.href as string);
+          void this.runHostAction(() => this.handleOpenLink(msg.href!));
           break;
         case "openAttachment":
-          void this.handleOpenAttachment(msg.filename as string);
+          void this.runHostAction(() => this.handleOpenAttachment(msg.filename!));
           break;
       }
     });
 
     void vscode.commands.executeCommand("setContext", "confluence-previewer.previewActive", true);
+  }
+
+  private disposePanel(): void {
+    const panel = this.panel;
+    if (!panel) return;
+    // Clear first so the old disposal callback cannot clear a newly bound doc.
+    this.panel = undefined;
+    this.authorizedDocRoot = undefined;
+    this.refreshCycle++;
+    this.cancelPendingRefresh();
+    this.parseCache.clear();
+    this.lastOutline = [];
+    this.lastRenderedPanel = undefined;
+    this.lastRenderedKey = undefined;
+    this.lastRenderedDirty = undefined;
+    panel.dispose();
+  }
+
+  private cancelPendingRefresh(): void {
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    this.pendingRefresh = false;
+  }
+
+  private requestRefresh(delay = 0): void {
+    this.pendingRefresh = true;
+    if (this.refreshTimer) clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    if (delay > 0) {
+      this.refreshTimer = setTimeout(() => {
+        this.refreshTimer = undefined;
+        this.flushRefresh();
+      }, delay);
+      return;
+    }
+    this.flushRefresh();
+  }
+
+  private flushRefresh(): void {
+    if (!this.pendingRefresh || this.refreshInFlight || !this.panel || !this.currentDoc) return;
+    this.pendingRefresh = false;
+    const operation = this.performRefresh();
+    this.refreshInFlight = operation;
+    const finished = () => {
+      if (this.refreshInFlight !== operation) return;
+      this.refreshInFlight = undefined;
+      if (this.pendingRefresh && !this.refreshTimer) this.flushRefresh();
+    };
+    void operation.then(finished, finished);
+  }
+
+  private refreshKey(doc: vscode.TextDocument): string {
+    const cfg = this.config();
+    return JSON.stringify([
+      doc.uri.toString(),
+      doc.version,
+      cfg.get<string>("baseUrl", ""),
+      cfg.get<string>("jiraBaseUrl", ""),
+      cfg.get<boolean>("localFiles", true),
+      cfg.get<boolean>("outlineVisible", true),
+    ]);
+  }
+
+  private async performRefresh(): Promise<void> {
+    const panel = this.panel;
+    const doc = this.currentDoc;
+    if (!panel || !doc) return;
+    const cycle = this.refreshCycle;
+    const version = doc.version;
+    const text = doc.getText();
+    const dirty = doc.isDirty;
+    const key = this.refreshKey(doc);
+    const isCurrent = () =>
+      this.panel === panel && this.currentDoc === doc &&
+      this.refreshCycle === cycle && doc.version === version;
+
+    if (
+      isCurrent() && this.lastRenderedPanel === panel &&
+      this.lastRenderedKey === key && this.lastRenderedDirty === dirty
+    ) return;
+
+    try {
+      let result = this.parseCache.get(key);
+      if (!result) {
+        result = parseConfluence(text, this.parseOptions(doc, panel));
+        if (this.parseCache.size >= MAX_PARSE_CACHE_ENTRIES) {
+          const oldest = this.parseCache.keys().next().value as string | undefined;
+          if (oldest !== undefined) this.parseCache.delete(oldest);
+        }
+        this.parseCache.set(key, result);
+      }
+
+      if (!isCurrent()) return;
+      this.lastOutline = result.outline;
+      await panel.webview.postMessage({
+        command: "render",
+        payload: {
+          title: doc.fileName,
+          html: result.html,
+          outline: result.outline,
+          warnings: result.warnings,
+          macros: result.macros,
+          dirty,
+          uri: doc.uri.toString(),
+          outlineVisible: this.config().get<boolean>("outlineVisible", true),
+        },
+      });
+      if (isCurrent()) {
+        this.lastRenderedPanel = panel;
+        this.lastRenderedKey = key;
+        this.lastRenderedDirty = dirty;
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+      this.lastOutline = [];
+      const message = String(error instanceof Error ? error.message : error);
+      try {
+        await panel.webview.postMessage({
+          command: "render",
+          payload: {
+            title: doc.fileName,
+            html: `<div class="cf-error" role="alert"><strong>Parse error:</strong><pre>${escapeHtml(message)}</pre></div>`,
+            outline: [],
+            warnings: [message],
+            macros: [],
+            dirty: doc.isDirty,
+            uri: doc.uri.toString(),
+            outlineVisible: this.config().get<boolean>("outlineVisible", true),
+          },
+        });
+        if (isCurrent()) {
+          this.lastRenderedPanel = panel;
+          this.lastRenderedKey = key;
+          this.lastRenderedDirty = dirty;
+        }
+      } catch (postError) {
+        showError("Unable to refresh the Confluence preview", postError);
+      }
+    }
+  }
+
+  private async runHostAction(action: () => Promise<void>): Promise<void> {
+    try {
+      await action();
+    } catch (error) {
+      showError("Confluence preview action failed", error);
+    }
   }
 
   private async handleNavigate(target: string): Promise<void> {
@@ -299,147 +596,100 @@ export class PreviewPanel {
   }
 
   private async handleOpenAttachment(filename: string): Promise<void> {
-    const abs = this.resolveLocalPath(filename);
-    if (!abs) {
+    const absolute = this.resolveLocalPath(filename);
+    if (!absolute) {
       void vscode.window.showWarningMessage(`Attachment not found next to the source file: ${filename}`);
       return;
     }
-    await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(abs));
-  }
-
-  private async refreshNow(): Promise<void> {
-    if (!this.panel || !this.currentDoc) return;
-    const text = this.currentDoc.getText();
-    let result;
-    try {
-      result = parseConfluence(text, this.parseOptions());
-    } catch (e: any) {
-      this.lastOutline = [];
-      await this.panel.webview.postMessage({
-        command: "render",
-        payload: {
-          title: this.currentDoc.fileName,
-          html: `<div class="cf-error"><strong>Parse error:</strong><pre>${escapeHtml(
-            String(e?.message ?? e),
-          )}</pre></div>`,
-          outline: [],
-          warnings: [String(e?.message ?? e)],
-          macros: [],
-          dirty: false,
-          uri: this.currentDoc.uri.toString(),
-        },
-      });
-      return;
-    }
-
-    this.lastOutline = result.outline;
-    await this.panel.webview.postMessage({
-      command: "render",
-      payload: {
-        title: this.currentDoc.fileName,
-        html: result.html,
-        outline: result.outline,
-        warnings: result.warnings,
-        macros: result.macros,
-        dirty: this.currentDirty,
-        uri: this.currentDoc.uri.toString(),
-        outlineVisible: this.config().get<boolean>("outlineVisible", true),
-      },
-    });
-  }
-
-  private async buildStandaloneHtml(bodyHtml: string, title: string): Promise<string> {
-    const mediaRoot = path.join(this.context.extensionPath, "dist", "media");
-    const [css, hljs] = await Promise.all([
-      readFile(path.join(mediaRoot, "style.css"), "utf8"),
-      readFile(path.join(mediaRoot, "highlight.min.js"), "utf8"),
-    ]);
-    return `<!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="UTF-8"/>
-<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<title>${escapeHtml(title)}</title>
-<style>
-${css}
-</style>
-</head>
-<body class="vscode-light">
-<div id="app">
-  <header class="cf-header"><span class="cf-title">${escapeHtml(title)}</span></header>
-  <main class="cf-main cf-standalone">
-    <article class="cf-content" id="cf-content">${bodyHtml}</article>
-  </main>
-</div>
-<script>
-${hljs}
-</script>
-<script>
-(function () {
-  var mq = window.matchMedia("(prefers-color-scheme: dark)");
-  function applyTheme() { document.body.className = mq.matches ? "vscode-dark" : "vscode-light"; }
-  applyTheme();
-  if (mq.addEventListener) mq.addEventListener("change", applyTheme);
-  if (window.hljs) { try { window.hljs.highlightAll(); } catch (e) {} }
-  document.querySelectorAll("code[data-linenumbers='1']").forEach(function (code) {
-    var pre = code.closest("pre");
-    if (!pre) return;
-    var first = parseInt(code.getAttribute("data-firstline") || "1", 10) || 1;
-    var count = code.textContent.split("\\n").length;
-    var nums = [];
-    for (var i = 0; i < count; i++) nums.push(first + i);
-    var gutter = document.createElement("pre");
-    gutter.className = "cf-code-gutter";
-    gutter.textContent = nums.join("\\n");
-    var wrap = document.createElement("div");
-    wrap.className = "cf-code-lined";
-    pre.parentNode.insertBefore(wrap, pre);
-    wrap.appendChild(gutter);
-    wrap.appendChild(pre);
-  });
-})();
-</script>
-</body>
-</html>`;
+    await vscode.commands.executeCommand("vscode.open", vscode.Uri.file(absolute));
   }
 }
 
 // ----------------------------------------------------------------------
 
+function sameDocument(left: vscode.TextDocument, right: vscode.TextDocument): boolean {
+  return left.uri.toString() === right.uri.toString();
+}
+
 function flattenOutline(nodes: OutlineNode[]): OutlineNode[] {
   const out: OutlineNode[] = [];
   const walk = (list: OutlineNode[]) => {
-    for (const n of list) {
-      out.push(n);
-      walk(n.children);
+    for (const node of list) {
+      out.push(node);
+      walk(node.children);
     }
   };
   walk(nodes);
   return out;
 }
 
-function renderPreviewShell(
+interface WebviewMessage {
+  command: "ready" | "navigate" | "openLink" | "openAttachment";
+  target?: string;
+  href?: string;
+  filename?: string;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value);
+}
+
+function isMessageString(value: unknown, maximum: number, allowEmpty = false): value is string {
+  return typeof value === "string" && value.length <= maximum && (allowEmpty || value.length > 0);
+}
+
+/** Validate both the command and every field before crossing into host APIs. */
+function validateWebviewMessage(value: unknown): WebviewMessage | undefined {
+  if (!isRecord(value)) return undefined;
+  if (!isMessageString(value.command, 64)) return undefined;
+  switch (value.command) {
+    case "ready":
+      return { command: "ready" };
+    case "navigate":
+      return isMessageString(value.target, MAX_NAVIGATION_TARGET_LENGTH)
+        ? { command: "navigate", target: value.target }
+        : undefined;
+    case "openLink":
+      return isMessageString(value.href, MAX_MESSAGE_FIELD_LENGTH)
+        ? { command: "openLink", href: value.href }
+        : undefined;
+    case "openAttachment":
+      return isMessageString(value.filename, MAX_MESSAGE_FIELD_LENGTH)
+        ? { command: "openAttachment", filename: value.filename }
+        : undefined;
+    default:
+      return undefined;
+  }
+}
+
+function showError(prefix: string, error: unknown): void {
+  const message = error instanceof Error ? error.message : String(error);
+  void vscode.window.showErrorMessage(`${prefix}: ${message}`);
+}
+
+export function renderPreviewShell(
   styleUri: string,
   scriptUri: string,
   hlUri: string,
   cspSource: string,
+  language: string,
 ): string {
   return `<!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="${escapeAttr(language || "en")}">
 <head>
 <meta charset="UTF-8"/>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src ${cspSource}; img-src ${cspSource} data:; font-src ${cspSource};"/>
+<meta http-equiv="Content-Security-Policy" content="${escapeAttr(`default-src 'none'; style-src ${cspSource} 'unsafe-inline'; script-src ${cspSource}; img-src ${cspSource} data:; font-src ${cspSource};`)}"/>
 <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
-<link rel="stylesheet" href="${styleUri}"/>
+<link rel="stylesheet" href="${escapeAttr(styleUri)}"/>
 <title>Confluence Preview</title>
 </head>
 <body class="vscode-light">
 <div id="app">
   <header class="cf-header">
     <span class="cf-title" id="cf-title">Confluence Preview</span>
-    <span class="cf-dirty" id="cf-dirty" hidden>● unsaved</span>
+    <span class="cf-dirty" id="cf-dirty" role="status" aria-live="polite" aria-atomic="true" hidden>● unsaved</span>
     <span class="cf-spacer"></span>
-    <span class="cf-warning" id="cf-warning" hidden></span>
+    <span class="cf-warning" id="cf-warning" role="status" aria-live="polite" aria-atomic="true" hidden></span>
     <button class="cf-header-btn" id="cf-toggle-outline" type="button">Hide outline</button>
   </header>
   <main class="cf-main">
@@ -447,11 +697,11 @@ function renderPreviewShell(
       <div class="cf-outline-header">Outline</div>
       <nav class="cf-outline" id="cf-outline"></nav>
     </aside>
-    <article class="cf-content" id="cf-content"></article>
+    <article class="cf-content" id="cf-content" aria-busy="true"></article>
   </main>
 </div>
-<script src="${hlUri}"></script>
-<script src="${scriptUri}"></script>
+<script src="${escapeAttr(hlUri)}"></script>
+<script src="${escapeAttr(scriptUri)}"></script>
 </body>
 </html>`;
 }

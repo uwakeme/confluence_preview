@@ -74,6 +74,12 @@ test("panel without title has no title bar", () => {
   assert.ok(!out.includes("cf-callout-title"));
 });
 
+test("panel dark title backgrounds receive contrasting text", () => {
+  const out = html(macro("panel", param("titleBGColor", "black") + param("title", "Dark"), rich("<p>b</p>")));
+  assert.ok(out.includes("--cf-panel-title-bg: black"));
+  assert.ok(out.includes("--cf-panel-title-color: #f0f0f0"));
+});
+
 test("empty self-closing title param suppresses the title bar", () => {
   const out = html(macro("panel", `<ac:parameter ac:name="title"/>`, rich("<p>b</p>")));
   assert.ok(!out.includes("cf-callout-title"));
@@ -227,4 +233,56 @@ test("CDATA-wrapped parameters are decoded", () => {
     `<ac:parameter ac:name="title"><![CDATA[Title <with> tags]]></ac:parameter>`,
     rich("<p>b</p>")));
   assert.ok(out.includes("Title &lt;with&gt; tags"));
+});
+
+test("mixed CDATA parameter text is decoded in source order", () => {
+  const out = html(macro("panel",
+    `<ac:parameter ac:name="title">before<![CDATA[<middle>]]>after</ac:parameter>`,
+    rich("<p>b</p>")));
+  assert.ok(out.includes("before&lt;middle&gt;after"));
+});
+
+test("prototype macro names fall back with warnings", () => {
+  for (const name of ["__proto__", "constructor", "toString"]) {
+    const r = parseConfluence(macro(name, "", rich("<p>safe</p>")));
+    assert.match(r.html, /cf-macro-fallback/);
+    assert.ok(r.html.includes("safe"));
+    assert.ok(!r.html.includes("function"));
+    assert.deepEqual(r.warnings, [`Unsupported macro: ${name}`]);
+  }
+});
+
+test("35 nested link macros render once per level", () => {
+  let source = macro("link", param("url", "https://example.com"), rich("leaf"));
+  for (let i = 0; i < 35; i++) {
+    source = macro("link", param("url", `https://example.com/${i}`), rich(source));
+  }
+  const r = parseConfluence(source);
+  assert.equal(r.macros.length, 36);
+  assert.ok(r.macros.every((name) => name === "link"));
+  assert.equal(r.html.match(/leaf/g).length, 1);
+  assert.equal(r.html.match(/cf-macro-link/g).length, 36);
+});
+
+test("pagelink displays the referenced page title", () => {
+  const out = html(macro("pagelink", param("page", "Setup Guide") + param("space", "DEV") + `<ri:page ri:content-title="Setup Guide" ri:space-key="DEV"/>`),
+    { baseUrl: "https://c.example.com" });
+  assert.ok(out.includes(">Setup Guide</a>"));
+  assert.ok(out.includes("/display/DEV/Setup%20Guide"));
+});
+
+test("jira without a key shows JQL or an explicit unparseable label", () => {
+  const out = html(macro("jira", param("jql", "project = DEMO"), { }));
+  assert.ok(out.includes("Jira query: project = DEMO"));
+  assert.ok(!out.includes("PROJ-1"));
+  assert.ok(!out.includes("<a "));
+  assert.ok(html(macro("jira")).includes("missing key"));
+});
+
+test("code language rejects markup and prototype names", () => {
+  for (const lang of ['js" onclick="x', "js;color:red", "white space"]) {
+    assert.ok(html(macro("code", param("language", lang), cdata("x"))).includes('class="language-plaintext hljs"'));
+  }
+  assert.ok(html(macro("code", param("language", "constructor"), cdata("x"))).includes('class="language-constructor hljs"'));
+  assert.ok(html(macro("code", param("language", "__proto__"), cdata("x"))).includes('class="language-plaintext hljs"'));
 });

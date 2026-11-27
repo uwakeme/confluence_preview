@@ -70,7 +70,7 @@
    npm run build
    ```
 2. **启动扩展**：VS Code 打开本目录，按 F5，会弹出一个新的扩展开发主机窗口。
-3. **打开示例**：在新窗口里打开 `tests/test.confluence`（覆盖了所有支持的宏和现代格式），按 `Ctrl+Shift+V`（macOS `Cmd+Shift+V`），或 `Ctrl+Shift+P` 选 `Confluence: Open Preview`。
+3. **打开示例**：在新窗口里打开 `tests/test.confluence`（覆盖了所有支持的宏和现代格式），按 `Ctrl+Alt+V`（macOS `Cmd+Alt+V`），或 `Ctrl+Shift+P` 选 `Confluence: Open Preview`。
 
 然后左编辑、右预览。
 
@@ -92,11 +92,11 @@
 
 | 命令 | 作用 |
 |---|---|
-| `Confluence: Open Preview` | 在编辑器旁边打开或聚焦预览面板（`Ctrl+Shift+V` / `Cmd+Shift+V`） |
+| `Confluence: Open Preview` | 在编辑器旁边打开或聚焦预览面板（`Ctrl+Alt+V` / `Cmd+Alt+V`） |
 | `Confluence: Refresh Preview` | 强制立即重新渲染（命令面板或预览打开时的编辑器标题栏按钮） |
 | `Confluence: Copy Rendered HTML` | 复制渲染后的 HTML 到剪贴板 |
 | `Confluence: Export to Markdown` | 将文档导出为 GFM 风格的 Markdown |
-| `Confluence: Export Standalone HTML` | 导出单个自带样式与语法高亮的 HTML 文件，离线可开 |
+| `Confluence: Export Standalone HTML` | 导出单个自带样式与语法高亮的 HTML 文件；内嵌可读取的本地图片，附件使用相对链接 |
 
 ---
 
@@ -246,11 +246,13 @@ confluence_preview/
 ├── package.nls.zh-cn.json    # 命令 / 设置文案（中文）
 ├── tsconfig.json
 ├── esbuild.config.mjs        # 打包配置（同时复制 media/）
-├── .github/workflows/ci.yml  # CI：类型检查 + 构建 + 测试，tag 打包 VSIX
+├── .github/workflows/ci.yml  # CI：类型检查 + 构建 + 单测 + Extension Host，tag 打包 VSIX
 ├── .vscode/launch.json       # F5 调试配置
 ├── src/
 │   ├── extension.ts          # 扩展入口，命令 / serializer / 滚动事件注册
 │   ├── previewPanel.ts       # 预览 webview 生命周期 + 命令 + 独立 HTML 导出
+│   ├── localFiles.ts         # 源码目录内的附件解析与缓存
+│   ├── standaloneHtml.ts     # 独立 HTML、图片编码与附件链接
 │   ├── links.ts              # 纯函数 URL 工具（href 校验 / 页面 / Jira 链接）
 │   ├── parser/
 │   │   ├── index.ts          # 公开的 parseConfluence() + 第二遍回填
@@ -265,6 +267,10 @@ confluence_preview/
 ├── image/                    # README 截图
 └── tests/
     ├── *.test.mjs            # Node 测试运行器单测（安全 / 宏 / 元素 / 大纲 / 导出）
+    ├── host.test.mjs         # 本地路径与独立 HTML 测试
+    ├── extension/            # 最低支持版本 VS Code 的 Extension Host 冒烟测试
+    │   ├── index.js           # 扩展宿主内执行的测试
+    │   └── run.mjs            # 下载并启动 VS Code 的测试入口
     └── test.confluence       # 覆盖所有宏与现代格式的完整示例
 ```
 
@@ -276,6 +282,7 @@ confluence_preview/
 | `npm run build` | 打包 `src/extension.ts` → `dist/extension.js` |
 | `npm run watch` | 监听变化自动重建（F5 调试用） |
 | `npm test` | 运行 Node 测试（`pretest` 会先把解析器打包成 `tests/parser.bundle.mjs`） |
+| `npm run test:extension` | 在 VS Code 1.75 Extension Host 中运行真实命令冒烟测试 |
 | `npx tsc --noEmit` | 类型检查 |
 
 ### 加一个新宏

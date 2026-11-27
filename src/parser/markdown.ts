@@ -12,8 +12,12 @@ import { loadDocument, extractCdata, readMacroParams, richBody, plainBody } from
 import type { ParseOptions } from "./types";
 import { buildPageUrl, buildJiraUrl, sanitizeHref } from "../links";
 import { EMOJI } from "./macros/emoticon";
+import { escapeAttr } from "./sanitize";
+
+const MAX_RENDER_DEPTH = 256;
 
 interface MdCtx {
+  depth: number;
   options: ParseOptions;
   excerpts: Map<string, string>;
   /** Inside a table cell: blocks flatten, newlines become <br>. */
@@ -25,7 +29,7 @@ export function confluenceToMarkdown(
   options: ParseOptions = {},
 ): string {
   const { $, root } = loadDocument(source);
-  const ctx: MdCtx = { options, excerpts: new Map(), inCell: false };
+  const ctx: MdCtx = { depth: 0, options, excerpts: new Map(), inCell: false };
 
   // Pre-register excerpt bodies so excerpt-include can resolve them
   // regardless of definition order.
@@ -39,7 +43,7 @@ export function confluenceToMarkdown(
   });
 
   const md = mdChildren($, root[0]!, ctx);
-  return md.replace(/\n{3,}/g, "\n\n").trim() + "\n";
+  return collapseBlankLines(md).trim() + "\n";
 }
 
 // ----------------------------------------------------------------------
@@ -47,16 +51,24 @@ export function confluenceToMarkdown(
 // ----------------------------------------------------------------------
 
 function mdChildren($: cheerio.CheerioAPI, el: AnyNode, ctx: MdCtx): string {
-  let out = "";
-  const children = $(el).contents();
-  for (let i = 0; i < children.length; i++) {
-    out += mdNode($, children[i]!, ctx);
+  if (ctx.depth >= MAX_RENDER_DEPTH) {
+    return `\n\n*Content omitted: nesting limit reached (${MAX_RENDER_DEPTH})*\n\n`;
   }
-  return out;
+  ctx.depth++;
+  try {
+    let out = "";
+    const children = $(el).contents();
+    for (let i = 0; i < children.length; i++) out += mdNode($, children[i]!, ctx);
+    return out;
+  } finally {
+    ctx.depth--;
+  }
 }
 
 function mdNode($: cheerio.CheerioAPI, node: AnyNode, ctx: MdCtx): string {
-  if (node.type === "text") return escapeMd(String((node as any).data ?? ""));
+  if (node.type === "text") {
+    return escapeBlockMarkers(escapeMd(String((node as any).data ?? "")));
+  }
   if (node.type !== "tag") return "";
   return mdElement($, cheerio.default(node as any), ctx);
 }
@@ -79,12 +91,13 @@ function mdElement(
   if (tag === "ac:link") return mdAcLink($, el, ctx);
   if (tag === "ac:image") return mdAcImage($, el, ctx);
   if (tag === "ac:emoticon") return emoticonGlyph(el);
+  if (tag.startsWith("ri:")) return mdRiReference(el, ctx, tag);
   if (tag === "ac:task-list") return mdTaskList($, el, ctx);
   if (tag === "ac:task") return mdTask($, el, ctx);
   if (tag === "ac:layout" || tag === "ac:layout-section" || tag === "ac:layout-cell") {
     return block(mdChildren($, el[0]!, ctx), ctx);
   }
-  if (tag.startsWith("ac:") || tag.startsWith("ri:")) {
+  if (tag.startsWith("ac:")) {
     return mdChildren($, el[0]!, ctx);
   }
   if (tag === "cf-cdata") return "";
@@ -100,7 +113,7 @@ function mdElement(
       return block(`${"#".repeat(level)} ${mdChildren($, el[0]!, ctx).trim()}`, ctx);
     }
     case "p":
-      return block(mdChildren($, el[0]!, ctx), ctx);
+      return block(escapeBlockMarkers(mdChildren($, el[0]!, ctx)), ctx);
     case "br":
       return ctx.inCell ? "<br>" : "  \n";
     case "hr":
@@ -117,8 +130,10 @@ function mdElement(
       return `~~${mdChildren($, el[0]!, ctx)}~~`;
     case "code": {
       const text = el.text();
-      const wrap = text.includes("`") ? "``" : "`";
-      return `${wrap}${text}${wrap}`;
+      const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+      const wrap = "`".repeat(longest + 1);
+      const padded = text.startsWith("`") || text.endsWith("`") ? ` ${text} ` : text;
+      return `${wrap}${padded}${wrap}`;
     }
     case "pre":
       return block(fence(el.text(), ""), ctx);
@@ -137,7 +152,10 @@ function mdElement(
       return `[${text}](${href})`;
     }
     case "img": {
-      const src = el.attr("src") ?? "";
+      const rawSrc = el.attr("src") ?? "";
+      const src = !/^[a-z][a-z0-9+.-]*:/i.test(rawSrc)
+        ? ctx.options.resolveLocalImage?.(rawSrc) ?? ctx.options.resolveLocalFile?.(rawSrc) ?? rawSrc
+        : rawSrc;
       const alt = el.attr("alt") ?? "";
       return src ? `![${escapeMd(alt)}](${src})` : "";
     }
@@ -178,11 +196,11 @@ function mdMacro($: cheerio.CheerioAPI, el: Cheerio<any>, ctx: MdCtx): string {
     case "code": {
       const lang = (params["language"] ?? params["lang"] ?? "").trim();
       const title = params["title"] ?? params["caption"];
-      const code = fence(cdata.replace(/^\n+|\n+$/g, ""), lang);
+      const code = fence(cdata.replace(/^\n/, "").replace(/\n$/, ""), lang);
       return block(title ? `**${escapeMd(title)}**\n\n${code}` : code, ctx);
     }
     case "noformat":
-      return block(fence(cdata.replace(/^\n+|\n+$/g, ""), ""), ctx);
+      return block(fence(cdata.replace(/^\n/, "").replace(/\n$/, ""), ""), ctx);
     case "note":
     case "info":
     case "warning":
@@ -220,7 +238,11 @@ function mdMacro($: cheerio.CheerioAPI, el: Cheerio<any>, ctx: MdCtx): string {
     case "children":
       return block("*(Child pages — not resolvable offline)*", ctx);
     case "jira": {
-      const key = (params["key"] ?? "").trim() || "PROJ-1";
+      const key = (params["key"] ?? "").trim();
+      if (!key) {
+        const query = (params["jql"] ?? params["jqlQuery"] ?? "").trim();
+        return `🎫 ${escapeMd(query ? `Jira query: ${query}` : "Jira issue (missing key)")}`;
+      }
       const href = buildJiraUrl(params["baseurl"] ?? ctx.options.jiraBaseUrl, key);
       return href ? `[🎫 ${escapeMd(key)}](${href})` : `🎫 ${escapeMd(key)}`;
     }
@@ -232,7 +254,7 @@ function mdMacro($: cheerio.CheerioAPI, el: Cheerio<any>, ctx: MdCtx): string {
     }
     case "anchor": {
       const anchor = (params["anchor-name"] ?? params["anchor"] ?? params[""] ?? "").trim();
-      return anchor ? `<a id="${anchor}"></a>` : "";
+      return anchor ? `<a id="${escapeAttr(anchor)}"></a>` : "";
     }
     case "section":
     case "column":
@@ -242,8 +264,14 @@ function mdMacro($: cheerio.CheerioAPI, el: Cheerio<any>, ctx: MdCtx): string {
       return emoticonGlyph(el, params);
     case "link":
     case "pagelink": {
-      const href = sanitizeHref(params["url"] ?? params["href"] ?? "#");
-      const text = body || escapeMd(cdata.trim()) || escapeMd(params["anchor"] ?? href);
+      const page = el.children("ri\\:page").first();
+      const title = page.length > 0
+        ? page.attr("ri:content-title") ?? page.attr("title") ?? ""
+        : params["page"] ?? params["title"] ?? "";
+      const href = title
+        ? buildPageUrl(ctx.options.baseUrl, page.length > 0 ? page.attr("ri:space-key") : params["space"], title) ?? "#"
+        : sanitizeHref(params["url"] ?? params["href"] ?? "#");
+      const text = body || escapeMd(cdata.trim()) || escapeMd(title || params["anchor"] || href);
       return href === "#" ? text : `[${text}](${href})`;
     }
     default:
@@ -251,6 +279,22 @@ function mdMacro($: cheerio.CheerioAPI, el: Cheerio<any>, ctx: MdCtx): string {
       if (cdata.trim()) return block(fence(cdata, ""), ctx);
       return block(`*(${escapeMd(name || "unknown")} macro)*`, ctx);
   }
+}
+
+function mdRiReference(el: Cheerio<any>, ctx: MdCtx, tag: string): string {
+  if (tag === "ri:page") {
+    const rawTitle = el.attr("ri:content-title") ?? el.attr("title") ?? "Page";
+    const title = escapeMd(rawTitle);
+    const href = buildPageUrl(ctx.options.baseUrl, el.attr("ri:space-key"), rawTitle);
+    return href ? `[${title}](${href})` : title;
+  }
+  if (tag === "ri:user") {
+    const id = el.attr("ri:username") ?? el.attr("ri:account-id") ?? el.attr("ri:userkey") ?? "user";
+    return `@${escapeMd(id)}`;
+  }
+  if (tag === "ri:attachment") return `📎 ${escapeMd(el.attr("ri:filename") ?? "attachment")}`;
+  if (tag === "ri:url") return escapeMd(sanitizeHref(el.attr("ri:value") ?? "#"));
+  return "";
 }
 
 function mdAcLink($: cheerio.CheerioAPI, el: Cheerio<any>, ctx: MdCtx): string {
@@ -291,12 +335,15 @@ function mdAcImage($: cheerio.CheerioAPI, el: Cheerio<any>, ctx: MdCtx): string 
   const att = el.children("ri\\:attachment").first();
   const url = el.children("ri\\:url").first();
   const alt = el.attr("ac:alt") ?? "";
-  const src =
-    att.length > 0
-      ? encodeURI(att.attr("ri:filename") ?? "")
-      : url.length > 0
-        ? url.attr("ri:value") ?? ""
-        : "";
+  const filename = att.length > 0 ? att.attr("ri:filename") ?? "" : "";
+  const local = filename
+    ? ctx.options.resolveLocalImage?.(filename) ?? ctx.options.resolveLocalFile?.(filename)
+    : undefined;
+  const src = local ?? (filename
+    ? encodeURI(filename)
+    : url.length > 0
+      ? url.attr("ri:value") ?? ""
+      : "");
   if (!src) return "";
   const caption = el.children("ac\\:caption").first();
   const capText = caption.length > 0 ? mdChildren($, caption[0]!, ctx).trim() : "";
@@ -404,8 +451,45 @@ function mdList(
 // ----------------------------------------------------------------------
 
 function fence(code: string, lang: string): string {
-  const ticks = code.includes("```") ? "````" : "```";
-  return `${ticks}${lang}\n${code}\n${ticks}`;
+  let longest = 0;
+  for (const match of code.matchAll(/`+/g)) longest = Math.max(longest, match[0].length);
+  const ticks = "`".repeat(Math.max(3, longest + 1));
+  const language = /^[a-z][a-z0-9_+-]*$/i.test(lang) ? lang : "";
+  return `${ticks}${language}\n${code}\n${ticks}`;
+}
+
+function escapeBlockMarkers(md: string): string {
+  return md.replace(/^(\s{0,3})(#{1,6}(?=\s|$)|>|[-+](?=\s|$)|\d+[.)](?=\s|$))/gm,
+    (_match, space: string, marker: string) => `${space}\\${marker}`);
+}
+
+function collapseBlankLines(md: string): string {
+  const lines = md.split("\n");
+  const out: string[] = [];
+  let fenceLength = 0;
+  let blanks = 0;
+  for (const line of lines) {
+    const marker = /^\s*(`{3,})/.exec(line);
+    if (fenceLength > 0) {
+      out.push(line);
+      if (marker && marker[1]!.length >= fenceLength) fenceLength = 0;
+      continue;
+    }
+    if (marker) {
+      fenceLength = marker[1]!.length;
+      blanks = 0;
+      out.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      blanks++;
+      if (blanks <= 1) out.push(line);
+    } else {
+      blanks = 0;
+      out.push(line);
+    }
+  }
+  return out.join("\n");
 }
 
 function quoteLines(md: string): string {

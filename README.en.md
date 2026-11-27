@@ -70,7 +70,7 @@ The parser runs entirely on your machine, so it works on planes, in subways, and
    npm run build
    ```
 2. **Launch the extension**: open this folder in VS Code and press F5. A new Extension Development Host window opens.
-3. **Open a sample**: in the new window, open `tests/test.confluence` (covers every supported macro and modern format), then press `Ctrl+Shift+V` (`Cmd+Shift+V` on macOS), or `Ctrl+Shift+P` → `Confluence: Open Preview`.
+3. **Open a sample**: in the new window, open `tests/test.confluence` (covers every supported macro and modern format), then press `Ctrl+Alt+V` (`Cmd+Alt+V` on macOS), or `Ctrl+Shift+P` → `Confluence: Open Preview`.
 
 Edit on the left, preview on the right.
 
@@ -92,11 +92,11 @@ Plain `.html` files are left alone by default; turn on `confluence-previewer.ena
 
 | Command | What it does |
 |---|---|
-| `Confluence: Open Preview` | Opens or focuses the preview pane beside the active editor (`Ctrl+Shift+V` / `Cmd+Shift+V`) |
+| `Confluence: Open Preview` | Opens or focuses the preview pane beside the active editor (`Ctrl+Alt+V` / `Cmd+Alt+V`) |
 | `Confluence: Refresh Preview` | Forces an immediate re-render (Command Palette, or the editor title button while a preview is open) |
 | `Confluence: Copy Rendered HTML` | Copies the rendered HTML to the clipboard |
 | `Confluence: Export to Markdown` | Saves the document as GFM-flavored Markdown |
-| `Confluence: Export Standalone HTML` | Saves a single HTML file with styles and highlighting inlined — opens offline in any browser |
+| `Confluence: Export Standalone HTML` | Saves one HTML file with styles and highlighting inlined, readable local images embedded, and attachments linked by relative path |
 
 ---
 
@@ -246,11 +246,13 @@ confluence_preview/
 ├── package.nls.zh-cn.json    # command / setting strings (Chinese)
 ├── tsconfig.json
 ├── esbuild.config.mjs        # bundler config (also copies media/)
-├── .github/workflows/ci.yml  # CI: typecheck + build + test, VSIX on tags
+├── .github/workflows/ci.yml  # CI: typecheck + build + tests + Extension Host, VSIX on tags
 ├── .vscode/launch.json       # F5 debug config
 ├── src/
 │   ├── extension.ts          # entry: commands, serializer, scroll wiring
 │   ├── previewPanel.ts       # webview lifecycle + commands + HTML export
+│   ├── localFiles.ts         # confined attachment resolution and cache
+│   ├── standaloneHtml.ts     # standalone HTML, image encoding, attachment links
 │   ├── links.ts              # pure URL helpers (href guard, page / Jira URLs)
 │   ├── parser/
 │   │   ├── index.ts          # public parseConfluence() + second pass
@@ -265,6 +267,10 @@ confluence_preview/
 ├── image/                    # README screenshots
 └── tests/
     ├── *.test.mjs            # Node test runner suites (security / macros / …)
+    ├── host.test.mjs         # local-path and standalone HTML tests
+    ├── extension/            # Extension Host smoke tests on the minimum VS Code
+    │   ├── index.js           # assertions executed inside the extension host
+    │   └── run.mjs            # downloads and launches VS Code for the test
     └── test.confluence       # full coverage of every macro and modern format
 ```
 
@@ -276,6 +282,7 @@ confluence_preview/
 | `npm run build` | bundle `src/extension.ts` → `dist/extension.js` |
 | `npm run watch` | rebuild on change (used by F5 debug launch) |
 | `npm test` | run Node tests (`pretest` bundles the parser to `tests/parser.bundle.mjs` first) |
+| `npm run test:extension` | run real command smoke tests in the VS Code 1.75 Extension Host |
 | `npx tsc --noEmit` | typecheck |
 
 ### Adding a new macro

@@ -26,14 +26,25 @@ function preprocessCdata(source: string): string {
  * CDATA text. Falls back to the element's text content when absent.
  */
 export function extractCdata(el: cheerio.Cheerio<any>): string {
-  const span = el.find("cf-cdata").first();
-  if (span.length === 0) return el.text();
-  const b64 = span.attr("data-b64") ?? "";
-  try {
-    return Buffer.from(b64, "base64").toString("utf8");
-  } catch {
-    return "";
-  }
+  let out = "";
+  const walk = (node: any): void => {
+    if (node.type === "text") {
+      out += String(node.data ?? "");
+      return;
+    }
+    if (node.type !== "tag") return;
+    if (node.tagName?.toLowerCase() === "cf-cdata") {
+      try {
+        out += Buffer.from(node.attribs?.["data-b64"] ?? "", "base64").toString("utf8");
+      } catch {
+        return;
+      }
+      return;
+    }
+    for (const child of node.children ?? []) walk(child);
+  };
+  for (const child of (el[0] as any)?.children ?? []) walk(child);
+  return out;
 }
 
 /**
@@ -71,7 +82,7 @@ export function readMacroParams(
   $: cheerio.CheerioAPI,
   el: cheerio.Cheerio<any>,
 ): Record<string, string> {
-  const params: Record<string, string> = {};
+  const params: Record<string, string> = Object.create(null);
   el.children("ac\\:parameter").each((_, p) => {
     const pe = $(p);
     const name = pe.attr("ac:name") ?? pe.attr("name") ?? "";

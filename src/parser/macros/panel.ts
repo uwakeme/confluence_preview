@@ -7,6 +7,8 @@ import * as cheerio from "cheerio";
 import type { RenderContext } from "../elements";
 import {
   escapeHtml,
+  escapeAttr,
+  contrastText,
   isCssBorderStyle,
   isCssColor,
   isCssLength,
@@ -91,7 +93,8 @@ function renderCallout(
     if (borderWidth && isCssLength(borderWidth)) styles.push(`--cf-panel-border-width: ${borderWidth.trim()}`);
     if (titleBG && isCssColor(titleBG)) styles.push(`--cf-panel-title-bg: ${titleBG.trim()}`);
     if (titleColor && isCssColor(titleColor)) styles.push(`--cf-panel-title-color: ${titleColor.trim()}`);
-    if (styles.length > 0) styleAttr = ` style="${styles.join("; ")}"`;
+    else if (titleBG && isCssColor(titleBG)) styles.push(`--cf-panel-title-color: ${contrastText(titleBG)}`);
+    if (styles.length > 0) styleAttr = ` style="${escapeAttr(styles.join("; "))}"`;
   }
 
   const titleHtml = title

@@ -13,28 +13,28 @@ const rich = (inner) => `<ac:rich-text-body>${inner}</ac:rich-text-body>`;
 test("toc macro renders in place from the finalized outline", () => {
   const out = html(macro("toc") + `<h1>One</h1><h2>Two</h2>`);
   assert.match(out, /<div class="cf-toc" data-toc-idx="0"><ul class="cf-toc-list">/);
-  assert.ok(out.includes('href="#h-one-1"'));
-  assert.ok(out.includes('href="#h-two-1"'));
+  assert.ok(out.includes('href="#cf-h-one-1"'));
+  assert.ok(out.includes('href="#cf-h-two-1"'));
   assert.ok(!out.includes('data-toc-idx="0"></div>'));
 });
 
 test("toc aliases table-of-contents / table-of-content", () => {
   for (const name of ["table-of-contents", "table-of-content"]) {
     const out = html(macro(name) + `<h1>X</h1>`);
-    assert.ok(out.includes('href="#h-x-1"'), name);
+    assert.ok(out.includes('href="#cf-h-x-1"'), name);
   }
 });
 
 test("toc maxLevel filters deeper headings out", () => {
   const out = html(macro("toc", param("maxLevel", "1")) + `<h1>One</h1><h2>Two</h2>`);
-  assert.ok(out.includes('href="#h-one-1"'));
-  assert.ok(!out.includes('href="#h-two-1"'));
+  assert.ok(out.includes('href="#cf-h-one-1"'));
+  assert.ok(!out.includes('href="#cf-h-two-1"'));
 });
 
 test("toc minLevel promotes in-range descendants", () => {
   const out = html(macro("toc", param("minLevel", "2")) + `<h1>One</h1><h2>Two</h2>`);
-  assert.ok(!out.includes('href="#h-one-1"'));
-  assert.ok(out.includes('href="#h-two-1"'));
+  assert.ok(!out.includes('href="#cf-h-one-1"'));
+  assert.ok(out.includes('href="#cf-h-two-1"'));
   assert.match(out, /<li class="cf-toc-promoted">/);
 });
 
@@ -55,7 +55,7 @@ test("multiple tocs resolve independently", () => {
   );
   assert.match(out, /data-toc-idx="0"><ul class="cf-toc-list"><li><a[^>]*>A<\/a><\/li><\/ul><\/div>/);
   assert.ok(out.includes('data-toc-idx="1"'));
-  assert.ok(out.includes('href="#h-b-1"'));
+  assert.ok(out.includes('href="#cf-h-b-1"'));
 });
 
 // ---------- excerpt-include ----------
@@ -92,4 +92,19 @@ test("missing same-page excerpt warns and degrades", () => {
   const r = parseConfluence(macro("excerpt-include", param("name", "ghost")));
   assert.ok(r.html.includes("not resolvable offline"));
   assert.deepEqual(r.warnings, ["Unresolved excerpt-include: ghost"]);
+});
+
+test("excerpt copies remap ids and local fragments", () => {
+  const r = parseConfluence(
+    macro("excerpt", param("name", "s"), rich(`<h2 id="shared">Shared</h2><p><a href="#shared">go</a></p>`)) +
+    macro("excerpt-include", param("name", "s")) +
+    macro("excerpt-include", param("name", "s")),
+  );
+  const ids = [...r.html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(new Set(ids).size, ids.length);
+  assert.ok(ids.includes("shared"));
+  assert.ok(ids.includes("shared-2"));
+  assert.ok(ids.includes("shared-3"));
+  assert.ok(r.html.includes('href="#shared-2"'));
+  assert.ok(r.html.includes('href="#shared-3"'));
 });

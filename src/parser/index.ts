@@ -7,7 +7,7 @@
 import { makeOutlineCollector } from "./outline";
 import type { OutlineNode } from "./outline";
 import { renderChildren } from "./elements";
-import type { RenderContext, TocRequest } from "./elements";
+import type { RenderContext } from "./elements";
 import { escapeAttr, escapeHtml } from "./sanitize";
 import { loadDocument } from "./source";
 import type { ParseOptions, ParseResult } from "./types";
@@ -23,9 +23,9 @@ export function parseConfluence(
   options: ParseOptions = {},
 ): ParseResult {
   const { $, root } = loadDocument(source);
-
   const outlineCollector = makeOutlineCollector(source);
   const ctx: RenderContext = {
+    depth: 0,
     outline: outlineCollector,
     macros: [],
     warnings: [],
@@ -37,11 +37,7 @@ export function parseConfluence(
 
   let html = renderChildren($, root[0]!, ctx);
   const outline = outlineCollector.finalize();
-
-  // Second pass: inline TOCs and same-page excerpt includes need the
-  // fully-collected outline / excerpt registry.
-  html = resolveTocMarkers(html, outline, ctx.tocs);
-  html = resolveExcerptIncludes(html, ctx);
+  html = resolveMarkers(html, outline, ctx);
 
   return {
     html,
@@ -51,24 +47,26 @@ export function parseConfluence(
   };
 }
 
-// ----------------------------------------------------------------------
-// Second-pass resolution
-// ----------------------------------------------------------------------
-
-function resolveTocMarkers(
+function resolveMarkers(
   html: string,
   outline: OutlineNode[],
-  tocs: TocRequest[],
+  ctx: RenderContext,
 ): string {
-  tocs.forEach((req, i) => {
-    const marker = `<div class="cf-toc" data-toc-idx="${i}"></div>`;
-    const replacement = `<div class="cf-toc" data-toc-idx="${i}">${renderTocHtml(outline, req)}</div>`;
-    html = html.split(marker).join(replacement);
-  });
-  return html;
+  return html.replace(
+    /<div class="(cf-toc|cf-excerpt-include)" data-(toc|excerpt)-idx="(\d+)"><\/div>/g,
+    (marker, kind: string, _prefix: string, rawIndex: string) => {
+      const idx = Number(rawIndex);
+      if (kind === "cf-toc") {
+        const req = ctx.tocs[idx];
+        if (!req) return marker;
+        return `<div class="cf-toc" data-toc-idx="${idx}">${renderTocHtml(outline, req)}</div>`;
+      }
+      return renderExcerptInclude(idx, ctx);
+    },
+  );
 }
 
-function renderTocHtml(outline: OutlineNode[], req: TocRequest): string {
+function renderTocHtml(outline: OutlineNode[], req: RenderContext["tocs"][number]): string {
   const inRange = (n: OutlineNode) => n.level >= req.min && n.level <= req.max;
   const link = (n: OutlineNode) =>
     `<a class="cf-link" href="#${escapeAttr(n.id)}">${escapeHtml(n.text)}</a>`;
@@ -91,35 +89,40 @@ function renderTocHtml(outline: OutlineNode[], req: TocRequest): string {
     let lis = "";
     for (const n of nodes) {
       const childHtml = build(n.children);
-      if (inRange(n)) {
-        lis += `<li>${link(n)}${childHtml}</li>`;
-      } else if (childHtml) {
-        lis += `<li class="cf-toc-promoted">${childHtml}</li>`;
-      }
+      if (inRange(n)) lis += `<li>${link(n)}${childHtml}</li>`;
+      else if (childHtml) lis += `<li class="cf-toc-promoted">${childHtml}</li>`;
     }
     return lis ? `<ul class="cf-toc-list">${lis}</ul>` : "";
   };
   return build(outline) || `<div class="cf-toc-empty">No headings in range</div>`;
 }
 
-function resolveExcerptIncludes(html: string, ctx: RenderContext): string {
-  ctx.excerptIncludes.forEach((req, i) => {
-    const marker = `<div class="cf-excerpt-include" data-excerpt-idx="${i}"></div>`;
-    const body = !req.crossPage ? ctx.excerpts.get(req.name) : undefined;
-    let replacement: string;
-    if (body !== undefined) {
-      replacement =
-        `<aside class="cf-excerpt cf-excerpt-included">` +
-        `<div class="cf-excerpt-label">Excerpt: ${escapeHtml(req.name)}</div>` +
-        `<div class="cf-excerpt-body">${body}</div></aside>`;
-    } else {
-      ctx.warnings.push(`Unresolved excerpt-include: ${req.name}`);
-      replacement =
-        `<aside class="cf-excerpt cf-excerpt-include">` +
-        `<div class="cf-excerpt-label">Excerpt from “${escapeHtml(req.name)}”</div>` +
-        `<div class="cf-excerpt-body">— not resolvable offline —</div></aside>`;
-    }
-    html = html.split(marker).join(replacement);
-  });
-  return html;
+function renderExcerptInclude(idx: number, ctx: RenderContext): string {
+  const req = ctx.excerptIncludes[idx];
+  if (!req) return "";
+  const body = !req.crossPage ? ctx.excerpts.get(req.name) : undefined;
+  let replacement: string;
+  if (body !== undefined) {
+    const ids = new Map<string, string>();
+    const remapped = body
+      .replace(/\sid="([^"]+)"/g, (_match, id: string) => {
+        const copyId = ctx.outline.reserveId(id);
+        ids.set(id, copyId);
+        return ` id="${escapeAttr(copyId)}"`;
+      })
+      .replace(/\shref="#([^"]+)"/g, (match, id: string) =>
+        ids.has(id) ? ` href="#${escapeAttr(ids.get(id)!)}"` : match,
+      );
+    replacement =
+      `<aside class="cf-excerpt cf-excerpt-included">` +
+      `<div class="cf-excerpt-label">Excerpt: ${escapeHtml(req.name)}</div>` +
+      `<div class="cf-excerpt-body">${remapped}</div></aside>`;
+  } else {
+    ctx.warnings.push(`Unresolved excerpt-include: ${req.name}`);
+    replacement =
+      `<aside class="cf-excerpt cf-excerpt-include">` +
+      `<div class="cf-excerpt-label">Excerpt from “${escapeHtml(req.name)}”</div>` +
+      `<div class="cf-excerpt-body">— not resolvable offline —</div></aside>`;
+  }
+  return replacement;
 }

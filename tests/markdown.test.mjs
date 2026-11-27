@@ -185,3 +185,58 @@ test("export ends with a single trailing newline and no triple blanks", () => {
   assert.ok(!out.endsWith("\n\n"));
   assert.ok(!/\n{3,}/.test(out));
 });
+
+test("markdown escapes block markers in paragraph and container text", () => {
+  const out = md(`<p># heading<br/>- item<br/>> quote<br/>+ item<br/>1. item</p><div>## container heading</div>`);
+  assert.ok(out.includes("\\# heading"));
+  assert.ok(out.includes("\\- item"));
+  assert.ok(out.includes("\\> quote"));
+  assert.ok(out.includes("\\+ item"));
+  assert.ok(out.includes("\\1. item"));
+  assert.ok(out.includes("\\## container heading"));
+  assert.doesNotMatch(out, /^#{1,6}\s/m);
+});
+
+test("markdown anchor attributes and code languages cannot inject markup", () => {
+  const anchor = md(macro("anchor", `<ac:parameter ac:name="anchor-name"><![CDATA[x"><img src=x>]]></ac:parameter>`));
+  assert.ok(!anchor.includes('<img src=x>'));
+  assert.ok(anchor.includes('id="x&quot;&gt;&lt;img src=x&gt;"'));
+  for (const lang of ["js\" onclick=\"x", "js;color:red", "white space"]) {
+    const out = md(macro("code", param("language", lang), cdata("x")));
+    assert.match(out, /^```\nx\n```/);
+  }
+  assert.ok(md(macro("code", param("language", "constructor"), cdata("x"))).includes("```constructor\n"));
+  assert.ok(md(macro("code", param("language", "__proto__"), cdata("x"))).includes("```\nx\n"));
+});
+
+test("markdown code fences exceed the longest backtick run and preserve blank lines", () => {
+  const out = md(macro("code", "", cdata("a\n\n\n`````\nb")));
+  assert.ok(out.includes("``````\na\n\n\n`````\nb\n``````"));
+});
+
+test("markdown jira without key never invents an issue or link", () => {
+  const out = md(macro("jira", param("jql", "project = DEMO")));
+  assert.ok(out.includes("Jira query: project = DEMO"));
+  assert.ok(!out.includes("PROJ-1"));
+  assert.ok(!out.includes("]("));
+});
+
+test("markdown pagelink uses the page title", () => {
+  const out = md(macro("pagelink", param("page", "Setup Guide") + param("space", "DEV")),
+    { baseUrl: "https://c.example.com" });
+  assert.ok(out.includes("[Setup Guide](https://c.example.com/display/DEV/Setup%20Guide)"));
+});
+
+test("markdown renders standalone ri references", () => {
+  const out = md(`<p><ri:page ri:content-title="Guide" ri:space-key="DEV"/> <ri:user ri:username="alice"/> <ri:attachment ri:filename="a.pdf"/></p>`,
+    { baseUrl: "https://c.example.com" });
+  assert.ok(out.includes("[Guide](https://c.example.com/display/DEV/Guide)"));
+  assert.ok(out.includes("@alice"));
+  assert.ok(out.includes("📎 a.pdf"));
+});
+
+test("6000 nested divs produce a markdown depth placeholder", () => {
+  const out = md("<div>".repeat(6000) + "deep" + "</div>".repeat(6000));
+  assert.ok(out.includes("nesting limit reached"));
+  assert.ok(!out.includes("deep"));
+});

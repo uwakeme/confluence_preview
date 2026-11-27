@@ -21,15 +21,18 @@ test("isAllowedExternalHref accepts only http/https/mailto", () => {
   assert.equal(isAllowedExternalHref(""), false);
 });
 
-test("sanitizeHref neutralizes script-bearing schemes only", () => {
-  assert.equal(sanitizeHref("javascript:alert(1)"), "#");
-  assert.equal(sanitizeHref("  JavaScript:alert(1)"), "#");
-  assert.equal(sanitizeHref("data:text/html,x"), "#");
-  assert.equal(sanitizeHref("vbscript:x"), "#");
-  assert.equal(sanitizeHref("https://example.com"), "https://example.com");
-  assert.equal(sanitizeHref("#anchor"), "#anchor");
+test("sanitizeHref removes ASCII whitespace and controls before checking schemes", () => {
+  for (const href of [
+    "java\tscript:alert(1)", "java\nscript:alert(1)", "\x00javascript:alert(1)",
+    "%6a%61vascript%3aalert(1)", "java%09script%3Aalert(1)",
+    "%256a%2561vascript%253aalert(1)", "d%61ta:text/html,x", "vb%73cript:x",
+    "file:///etc/passwd", "ftp://example.com", "custom:thing",
+  ]) assert.equal(sanitizeHref(href), "#", href);
+  assert.equal(sanitizeHref(" https://example.com/a b "), "https://example.com/ab");
+  assert.equal(sanitizeHref("%23anchor"), "%23anchor");
   assert.equal(sanitizeHref("relative/path.html"), "relative/path.html");
   assert.equal(sanitizeHref("mailto:a@b.com"), "mailto:a@b.com");
+  assert.equal(sanitizeHref(""), "#");
 });
 
 test("buildPageUrl builds /display/SPACE/Title URLs", () => {

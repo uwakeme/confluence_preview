@@ -1,10 +1,5 @@
 /**
- * Outline (table-of-contents) extraction and rendering.
- *
- * The outline is computed during parsing by walking the same node tree that
- * produces the rendered HTML, so anchors stay consistent. Each node also
- * records its byte offset in the original source so the extension can
- * reveal the matching editor position.
+ * Outline extraction and stable, document-unique heading identifiers.
  */
 
 import type { Cheerio } from "cheerio";
@@ -12,10 +7,9 @@ import { slugify } from "./sanitize";
 
 export interface OutlineNode {
   id: string;
-  level: number; // 1..6
+  level: number;
   text: string;
   children: OutlineNode[];
-  /** Offset of the heading tag in the original source, when locatable. */
   sourceOffset?: number;
 }
 
@@ -27,70 +21,98 @@ interface MutableOutlineNode {
   sourceOffset?: number;
 }
 
-/**
- * Insert a heading node into a tree at the right level.
- */
-function insertOutlineNode(
-  root: MutableOutlineNode[],
-  node: MutableOutlineNode,
-): void {
-  // Find the deepest last-child whose level is < node.level
-  let parentList: MutableOutlineNode[] = root;
+function insertOutlineNode(root: MutableOutlineNode[], node: MutableOutlineNode): void {
+  let parentList = root;
   while (parentList.length > 0) {
     const last = parentList[parentList.length - 1]!;
-    if (last.level < node.level) {
-      parentList = last.children;
-    } else {
-      break;
-    }
+    if (last.level < node.level) parentList = last.children;
+    else break;
   }
   parentList.push(node);
 }
 
-/**
- * Blank out regions whose text content must not be mistaken for headings:
- * comments, CDATA, script/style bodies, macro parameters and plain-text
- * bodies. Replacement preserves length so offsets stay valid.
- */
-function maskNonHeadingRegions(source: string): string {
-  const blank = (m: string) => " ".repeat(m.length);
-  return source
-    .replace(/<!--[\s\S]*?-->/g, blank)
-    .replace(/<!\[CDATA\[[\s\S]*?\]\]>/g, blank)
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, blank)
-    .replace(/<ac:parameter\b[^>]*>[\s\S]*?<\/ac:parameter\s*>/gi, blank)
-    .replace(/<ac:plain-text-body\b[^>]*>[\s\S]*?<\/ac:plain-text-body\s*>/gi, blank);
+function headingOffsets(source: string): number[] {
+  const offsets: number[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const start = source.indexOf("<", i);
+    if (start < 0) break;
+    if (source.startsWith("<!--", start)) {
+      const end = source.indexOf("-->", start + 4);
+      i = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    if (source.startsWith("<![CDATA[", start)) {
+      const end = source.indexOf("]]>", start + 9);
+      i = end < 0 ? source.length : end + 3;
+      continue;
+    }
+    let end = start + 1;
+    let quote = "";
+    while (end < source.length) {
+      const ch = source[end]!;
+      if (quote) {
+        if (ch === quote) quote = "";
+      } else if (ch === '"' || ch === "'") {
+        quote = ch;
+      } else if (ch === ">") {
+        break;
+      }
+      end++;
+    }
+    const token = source.slice(start, end + 1);
+    const name = /^<\s*([a-z][\w:-]*)/i.exec(token)?.[1]?.toLowerCase();
+    i = end + 1;
+    if (!name) continue;
+    if (["script", "style", "ac:parameter", "ac:plain-text-body"].includes(name)) {
+      const close = new RegExp(`<\\/\\s*${name}\\s*>`, "gi");
+      close.lastIndex = i;
+      const match = close.exec(source);
+      i = match ? match.index + match[0].length : source.length;
+      continue;
+    }
+    if (/^h[1-6]$/.test(name) && /^<\s*h[1-6](?:\s|\/?>)/i.test(token)) {
+      offsets.push(start);
+    }
+  }
+  return offsets;
 }
 
-/**
- * Helper used inside the recursive renderer: collect headings from cheerio nodes.
- *
- * Ids are `h-<slug>-<n>` where n counts occurrences of the same slug, so
- * they are unique AND stable while unrelated parts of the document change.
- */
 export function makeOutlineCollector(source: string) {
   const root: MutableOutlineNode[] = [];
   const flat: MutableOutlineNode[] = [];
   const slugCounts = new Map<string, number>();
+  const usedIds = new Set<string>();
+  const reserveId = (base: string): string => {
+    let id = base;
+    let n = 2;
+    while (usedIds.has(id)) id = `${base}-${n++}`;
+    usedIds.add(id);
+    return id;
+  };
+
   return {
-    collect(level: number, _el: Cheerio<any>, text: string): string {
-      const slug = slugify(text);
-      const n = (slugCounts.get(slug) ?? 0) + 1;
-      slugCounts.set(slug, n);
-      const id = `h-${slug}-${n}`;
+    reserveId,
+    collect(level: number, el: Cheerio<any>, text: string): string {
+      const original = el.attr("id")?.trim();
+      let id: string;
+      if (original && !/\s/.test(original)) {
+        id = reserveId(original);
+      } else {
+        const slug = slugify(text);
+        const n = (slugCounts.get(slug) ?? 0) + 1;
+        slugCounts.set(slug, n);
+        id = reserveId(`cf-h-${slug}-${n}`);
+      }
       const node: MutableOutlineNode = { id, level, text, children: [] };
       insertOutlineNode(root, node);
       flat.push(node);
       return id;
     },
     finalize(): OutlineNode[] {
-      const masked = maskNonHeadingRegions(source);
-      const re = /<h[1-6](?:\s[^>]*)?\/?>/gi;
-      let m: RegExpExecArray | null;
-      let i = 0;
-      while ((m = re.exec(masked)) !== null && i < flat.length) {
-        flat[i]!.sourceOffset = m.index;
-        i++;
+      const offsets = headingOffsets(source);
+      for (let i = 0; i < Math.min(flat.length, offsets.length); i++) {
+        flat[i]!.sourceOffset = offsets[i];
       }
       return root as OutlineNode[];
     },

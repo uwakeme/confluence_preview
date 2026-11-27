@@ -17,6 +17,7 @@ export interface ParseResult {
 
 export interface OutlineCollector {
   collect(level: number, el: any, text: string): string;
+  reserveId(id: string): string;
   finalize(): OutlineNode[];
 }
 
@@ -34,4 +35,6 @@ export interface ParseOptions {
    * (webview-safe). Return undefined when the file is not available.
    */
   resolveLocalFile?: (filename: string) => string | undefined;
+  /** Resolve a local image to an embedded data URI for standalone export. */
+  resolveLocalImage?: (filename: string) => string | undefined;
 }

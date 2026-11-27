@@ -34,6 +34,11 @@ test("data: and vbscript: hrefs are neutralized", () => {
   assert.ok(!out.includes("vbscript:"));
 });
 
+test("control characters and percent encoding cannot bypass href filtering", () => {
+  const out = html(`<a href="java&#9;script:alert(1)">x</a><a href="%6aavascript%3aalert(2)">y</a><ac:link><ri:url ri:value="java%0Ascript:alert(3)"/></ac:link>`);
+  assert.equal(out.match(/href="#"/g).length, 3);
+});
+
 test("style allowlist strips dangerous declarations", () => {
   const out = html(
     `<p style="color: red; background-image: url(https://evil/x.png); position: fixed">t</p>`,
