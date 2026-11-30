@@ -156,7 +156,8 @@
     "pretest:extension": "npm run build",
     "test:extension": "node tests/extension/run.mjs",
     "package": "vsce package --no-dependencies",
-    "publish": "vsce publish --no-dependencies"
+    "publish": "vsce publish --no-dependencies",
+    "release:notes": "node scripts/release-notes.mjs"
   },
   "devDependencies": {
     "@types/node": "^20.11.0",

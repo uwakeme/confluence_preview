@@ -10,6 +10,7 @@ Preview **Confluence Storage Format** (the XHTML behind Confluence's Source Edit
 - Test:         `npm test`               # node --test (pretest bundles the parser first)
 - Host test:    `npm run test:extension` # downloads VS Code 1.75 and runs real commands
 - Typecheck:    `npx tsc --noEmit`
+- Release notes: `npm run release:notes` # preview the bilingual release body
 
 ## Project layout
 
@@ -32,7 +33,8 @@ Preview **Confluence Storage Format** (the XHTML behind Confluence's Source Edit
 - `package.nls.json` / `package.nls.zh-cn.json` — command / setting display strings
 - `tests/test.confluence` — example Confluence source covering every supported macro and modern format (open in VS Code and run `Confluence: Open Preview` to inspect); `tests/sample-diagram.svg` is its local attachment
 - `tests/` — Node test-runner suites (`*.test.mjs`: security, macros, elements, outline, toc-excerpt, markdown, links, parse, host) importing `./parser.bundle.mjs`; `tests/extension/` runs Extension Host smoke tests
-- `.github/workflows/ci.yml` — Ubuntu/Windows × Node 22/24 typecheck + build + tests, VS Code 1.75 Extension Host test; VSIX package on `v*` tags
+- `.github/workflows/ci.yml` — Ubuntu/Windows × Node 22/24 typecheck + build + tests, VS Code 1.75 Extension Host test; VSIX package and GitHub Release on `v*` tags
+- `scripts/release-notes.mjs` — builds the bilingual (Chinese + English) GitHub Release body from the two changelogs; used by the release job, runnable locally
 - `confluence.configuration.json` — language config (brackets, auto-closing pairs) for the `confluence` language
 - `.vscode/launch.json` — F5 launch config (`preLaunchTask: npm: watch`)
 
@@ -65,6 +67,14 @@ Preview **Confluence Storage Format** (the XHTML behind Confluence's Source Edit
 - Style: **user-perspective only**. Describe what the user can now see and do — not how it's implemented. No file names, function names, regex / CSS / TS details, refactor rationale, or internal naming. One bullet ≈ one observable change.
 - Follow [Keep a Changelog](https://keepachangelog.com/) section types: 新增 / 修复 / Changed / 弃用 / 移除 / 安全 (English: Added / Fixed / Changed / Deprecated / Removed / Security). Use only the ones that apply; don't invent new ones.
 - Purely internal commits (e.g. `chore: bump dep`, `docs: fix typo in AGENTS.md`, behavior-preserving refactor with no UX impact) can skip the changelog — but if there's *any* user-visible side effect, document it.
+
+## Release process
+
+- Cut a release: move the `[Unreleased]` section in **both** `CHANGELOG.md` and `CHANGELOG.en.md` to `## [x.y.z] - YYYY-MM-DD`, bump `version` in `package.json`, commit, then tag and push (`git tag vX.Y.Z && git push origin main --tags`)
+- CI publishes on its own: on a `v*` tag the `release` job waits for the test matrix and the Extension Host test, packages the VSIX, generates bilingual notes with `scripts/release-notes.mjs`, and publishes the GitHub Release with the VSIX attached
+- Release notes are bilingual by construction — the Chinese block comes from `CHANGELOG.md`, the English block from `CHANGELOG.en.md`; nothing is hand-written. Preview them with `npm run release:notes -- --version x.y.z`
+- The release job fails fast when the tag version, the `package.json` version and the changelog sections disagree — fix the mismatch before re-running
+- Re-running the job on an existing tag updates the release body and re-uploads the VSIX instead of failing
 
 ## Security
 

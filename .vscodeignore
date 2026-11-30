@@ -14,6 +14,10 @@ tests/**
 tests/manual-parse.bundle.mjs
 tests/demo.rendered.html
 
+# Release tooling and generated notes.
+scripts/**
+release-notes.md
+
 # Package manager and build artifacts.
 package-lock.json
 npm-shrinkwrap.json

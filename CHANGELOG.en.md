@@ -18,6 +18,7 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Standalone HTML export embeds readable local images and converts local attachments to relative links; oversized or unreadable images show a clear placeholder.
 - Narrow preview panels automatically hide the outline while keeping it available on demand; outline toggles are keyboard-operable and table scroll regions are focusable.
 - Added real extension-command tests on the minimum supported VS Code version, with Windows and Ubuntu coverage.
+- Release notes are now bilingual and generated automatically: pushing a version tag builds and publishes the GitHub Release, and the notes are assembled from both changelogs instead of hand-written English.
 
 ### Fixed
 
