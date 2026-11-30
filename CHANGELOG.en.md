@@ -13,6 +13,8 @@ and the project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
 ### Added
 
 - Standalone HTML export embeds readable local images and converts local attachments to relative links; oversized or unreadable images show a clear placeholder.
@@ -162,5 +164,6 @@ All user text is escaped via `sanitize.ts` before injection. The UI matches VS C
 
 Internal page / attachment links render as labeled placeholders, not real URLs (the extension has no Confluence host context). External `<img>` is blocked by CSP and shown as a placeholder. The preview is read-only; edit in Confluence's own source editor. Markdown export is best-effort; round-trip is not guaranteed.
 
+[0.3.0]: https://github.com/uwakeme/confluence_preview/releases/tag/v0.3.0
 [0.2.0]: https://github.com/uwakeme/confluence_preview/releases/tag/v0.2.0
 [0.1.0]: https://github.com/uwakeme/confluence_preview/releases/tag/v0.1.0

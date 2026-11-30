@@ -13,6 +13,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-11-30
+
 ### 新增
 
 - 独立 HTML 导出会内嵌可读取的本地图片，并将本地附件转换为相对链接；超大或无法读取的图片显示明确占位提示。
@@ -162,5 +164,6 @@ CDATA 在解析前 base64 暂存，渲染时再逐字还原。`code` 宏里的�
 
 内部 page / attachment 链接是带标签的占位符，不是真实 URL（扩展没有 Confluence 主机上下文）。外部 `<img>` 被 CSP 拦了，也是占位符。预览只读，要改还是回 Confluence 自己的源码编辑器。Markdown 导出尽力而为，不保证可往返还原。
 
+[0.3.0]: https://github.com/uwakeme/confluence_preview/releases/tag/v0.3.0
 [0.2.0]: https://github.com/uwakeme/confluence_preview/releases/tag/v0.2.0
 [0.1.0]: https://github.com/uwakeme/confluence_preview/releases/tag/v0.1.0
