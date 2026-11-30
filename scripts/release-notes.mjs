@@ -35,10 +35,10 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--version" || arg === "-v" || arg === "--tag" || arg === "-t") {
-      opts.version = argv[i + 1];
+      opts.version = readValue(argv, i, arg);
       i += 1;
     } else if (arg === "--out" || arg === "-o") {
-      opts.out = argv[i + 1];
+      opts.out = readValue(argv, i, arg);
       i += 1;
     } else if (arg === "--check") {
       opts.check = true;
@@ -52,6 +52,13 @@ function parseArgs(argv) {
     }
   }
   return opts;
+}
+
+/** 取参数值；缺值时报错，避免把下一个开关当成值吞掉。 */
+function readValue(argv, index, flag) {
+  const value = argv[index + 1];
+  if (value === undefined || value.startsWith("--")) die(flag + " 缺少取值。");
+  return value;
 }
 
 function splitLines(text) {
